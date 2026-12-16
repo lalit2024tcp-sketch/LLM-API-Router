@@ -1,0 +1,84 @@
+import httpx
+import pytest
+import json
+
+from app.providers.base import ProviderConnectionConfig, ProviderConnectionError, ProviderRequestError, ProviderResponseError, ProviderTimeoutError, ProviderUnavailableError, RateLimitError
+from app.providers.openai_compatible import OpenAICompatibleAdapter
+
+
+def config() -> ProviderConnectionConfig:
+    return ProviderConnectionConfig("https://llm.example/v1/", "secret", "actual-model", 4)
+
+
+def body(**kw):
+    return {"id": "id-1", "model": "actual-model", "choices": [{"message": {"content": "hello"}, "finish_reason": "stop"}], **kw}
+
+
+@pytest.mark.asyncio
+async def test_request_payload_auth_normalization_and_reuse():
+    calls = []
+    async def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json=body(usage={"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}))
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    adapter = OpenAICompatibleAdapter(config(), client=client)
+    result = await adapter.complete([{"role": "user", "content": "hello"}], temperature=0.7, max_tokens=100)
+    await adapter.complete([{"role": "user", "content": "again"}])
+    assert len(calls) == 2 and calls[0].url.path == "/v1/chat/completions"
+    assert calls[0].headers["Authorization"] == "Bearer secret"
+    assert json.loads(calls[0].content) == {"model": "actual-model", "messages": [{"role": "user", "content": "hello"}], "temperature": 0.7, "max_tokens": 100}
+    assert result.content == "hello" and result.total_tokens == 3
+    await adapter.aclose()
+    assert not client.is_closed
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_optional_fields_omitted_and_usage_missing():
+    async def handler(request):
+        import json
+        assert json.loads(request.content) == {"model": "actual-model", "messages": []}
+        return httpx.Response(200, json=body())
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with OpenAICompatibleAdapter(config(), client=client) as adapter:
+        result = await adapter.complete([])
+        assert result.prompt_tokens is None
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, error", [(429, RateLimitError), (503, ProviderUnavailableError), (400, ProviderRequestError)])
+async def test_http_errors(status, error):
+    async with OpenAICompatibleAdapter(config(), client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(status)))) as adapter:
+        with pytest.raises(error):
+            await adapter.complete([])
+        await adapter._client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exception, error", [(httpx.ConnectError("no"), ProviderConnectionError), (httpx.TimeoutException("late"), ProviderTimeoutError)])
+async def test_network_errors(exception, error):
+    async def handler(_):
+        raise exception
+    async with OpenAICompatibleAdapter(config(), client=httpx.AsyncClient(transport=httpx.MockTransport(handler))) as adapter:
+        with pytest.raises(error):
+            await adapter.complete([])
+        await adapter._client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [httpx.Response(200, text="no json"), httpx.Response(200, json={}), httpx.Response(200, json=body(choices=[]))])
+async def test_malformed_responses(response):
+    async with OpenAICompatibleAdapter(config(), client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response))) as adapter:
+        with pytest.raises(ProviderResponseError):
+            await adapter.complete([])
+        await adapter._client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_owned_client_is_reused_and_closed():
+    adapter = OpenAICompatibleAdapter(config())
+    client = adapter._client
+    assert not client.is_closed
+    await adapter.aclose()
+    assert client.is_closed
