@@ -53,9 +53,14 @@ async def test_get_db_yields_and_closes_session(temporary_engine) -> None:
 
 
 @pytest.mark.asyncio
-async def test_close_db_disposes_engine(temporary_engine) -> None:
+async def test_close_db_disposes_engine(temporary_engine, monkeypatch) -> None:
+    class EngineSpy:
+        dispose = AsyncMock()
+
+    engine_spy = EngineSpy()
+    monkeypatch.setattr(database, "engine", engine_spy)
     await database.close_db()
-    assert temporary_engine.sync_engine.pool.status().startswith("Pool ")
+    engine_spy.dispose.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

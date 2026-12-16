@@ -10,8 +10,8 @@ from app.db.database import close_db, init_db
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     get_settings()
-    await init_db()
     try:
+        await init_db()
         yield
     finally:
         await close_db()
