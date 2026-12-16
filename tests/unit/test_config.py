@@ -1,0 +1,55 @@
+import pytest
+from pydantic import ValidationError
+
+from app.core.config import Settings, get_settings
+
+
+@pytest.fixture(autouse=True)
+def isolate_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_settings.cache_clear()
+    for name in (
+        "APP_NAME",
+        "APP_VERSION",
+        "APP_ENV",
+        "DATABASE_URL",
+        "ADMIN_API_KEY",
+        "REQUEST_TIMEOUT_SECONDS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    yield
+    get_settings.cache_clear()
+
+
+def test_default_settings_load() -> None:
+    settings = get_settings()
+
+    assert settings.app_name == "ModelSwitch"
+    assert settings.app_version == "0.1.0"
+    assert settings.app_env == "development"
+    assert settings.database_url == "sqlite+aiosqlite:///./modelswitch.db"
+    assert settings.admin_api_key is None
+    assert settings.request_timeout_seconds == 30.0
+
+
+def test_environment_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("app_name", "TestSwitch")
+    monkeypatch.setenv("APP_ENV", "testing")
+
+    settings = get_settings()
+
+    assert settings.app_name == "TestSwitch"
+    assert settings.app_env == "testing"
+
+
+@pytest.mark.parametrize("timeout", [0, -1])
+def test_non_positive_timeout_is_rejected(timeout: int) -> None:
+    with pytest.raises(ValidationError):
+        Settings(request_timeout_seconds=timeout)
+
+
+def test_positive_timeout_is_accepted() -> None:
+    assert Settings(request_timeout_seconds=0.5).request_timeout_seconds == 0.5
+
+
+def test_settings_accessor_returns_cached_instance() -> None:
+    assert get_settings() is get_settings()

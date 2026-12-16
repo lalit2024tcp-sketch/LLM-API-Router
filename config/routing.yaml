@@ -1,0 +1,22 @@
+models:
+  fast:
+    primary:
+      provider: groq
+      model: "REPLACE_WITH_VALID_GROQ_MODEL_ID"
+    fallback:
+      provider: huggingface
+      model: "REPLACE_WITH_VALID_HF_MODEL_ID"
+  balanced:
+    primary:
+      provider: gemini
+      model: "REPLACE_WITH_VALID_GEMINI_MODEL_ID"
+    fallback:
+      provider: mistral
+      model: "REPLACE_WITH_VALID_MISTRAL_MODEL_ID"
+  reasoning:
+    primary:
+      provider: huggingface
+      model: "REPLACE_WITH_VALID_HF_MODEL_ID"
+    fallback:
+      provider: gemini
+      model: "REPLACE_WITH_VALID_GEMINI_MODEL_ID"
