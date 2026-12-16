@@ -33,7 +33,12 @@ class OpenAICompatibleAdapter:
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
         try:
-            response = await self._client.post(self._endpoint, headers={"Authorization": f"Bearer {self.config.api_key}"}, json=payload)
+            response = await self._client.post(
+                self._endpoint,
+                headers={"Authorization": f"Bearer {self.config.api_key}"},
+                json=payload,
+                timeout=self.config.timeout,
+            )
         except httpx.TimeoutException as exc:
             raise ProviderTimeoutError("Provider request timed out") from exc
         except httpx.RequestError as exc:

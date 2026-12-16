@@ -82,3 +82,24 @@ async def test_owned_client_is_reused_and_closed():
     assert not client.is_closed
     await adapter.aclose()
     assert client.is_closed
+
+
+@pytest.mark.asyncio
+async def test_injected_client_request_uses_provider_timeout():
+    observed = []
+
+    async def handler(request):
+        observed.append(request.extensions["timeout"])
+        return httpx.Response(200, json=body())
+
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(17),
+        transport=httpx.MockTransport(handler),
+    )
+    adapter = OpenAICompatibleAdapter(config(), client=client)
+    await adapter.complete([])
+
+    assert observed == [{"connect": 4.0, "read": 4.0, "write": 4.0, "pool": 4.0}]
+    await adapter.aclose()
+    assert not client.is_closed
+    await client.aclose()
