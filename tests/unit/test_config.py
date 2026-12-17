@@ -15,6 +15,7 @@ def isolate_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         "ADMIN_API_KEY",
         "REQUEST_TIMEOUT_SECONDS",
         "GEMINI_TIMEOUT_SECONDS",
+        "DEFAULT_REQUESTS_PER_MINUTE",
     ):
         monkeypatch.delenv(name, raising=False)
     yield
@@ -30,6 +31,18 @@ def test_default_settings_load() -> None:
     assert settings.database_url == "sqlite+aiosqlite:///./modelswitch.db"
     assert settings.admin_api_key is None
     assert settings.request_timeout_seconds == 30.0
+    assert settings.default_requests_per_minute == 60
+
+
+def test_default_rate_limit_can_be_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEFAULT_REQUESTS_PER_MINUTE", "12")
+    assert get_settings().default_requests_per_minute == 12
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_non_positive_rate_limit_is_rejected(limit: int) -> None:
+    with pytest.raises(ValidationError):
+        Settings(default_requests_per_minute=limit)
 
 
 def test_environment_variables_override_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

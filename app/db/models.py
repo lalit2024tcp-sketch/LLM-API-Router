@@ -16,6 +16,7 @@ class GatewayAPIKey(Base):
         UniqueConstraint("key_hash", name="uq_gateway_api_keys_key_hash"),
         CheckConstraint("length(trim(name)) > 0", name="ck_gateway_api_keys_name_nonempty"),
         CheckConstraint("length(key_hash) = 64", name="ck_gateway_api_keys_hash_length"),
+        CheckConstraint("rate_limit_per_minute IS NULL OR rate_limit_per_minute > 0", name="ck_gateway_api_keys_rate_limit_positive"),
         Index("ix_gateway_api_keys_prefix", "prefix"),
     )
 
@@ -25,7 +26,15 @@ class GatewayAPIKey(Base):
     prefix: Mapped[str] = mapped_column(String(12), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     permitted_model_aliases: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    rate_limit_per_minute: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class APIKeyRateLimit(Base):
+    __tablename__ = "api_key_rate_limits"
+    key_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    window_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_count: Mapped[int] = mapped_column(Integer, nullable=False)

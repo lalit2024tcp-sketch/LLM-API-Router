@@ -1,6 +1,6 @@
 from collections.abc import AsyncIterator
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -32,6 +32,9 @@ async def init_db() -> None:
     async with engine.begin() as connection:
         await connection.execute(text("SELECT 1"))
         await connection.run_sync(models.Base.metadata.create_all)
+        columns = await connection.run_sync(lambda sync: inspect(sync).get_columns("gateway_api_keys"))
+        if "rate_limit_per_minute" not in {column["name"] for column in columns}:
+            await connection.execute(text("ALTER TABLE gateway_api_keys ADD COLUMN rate_limit_per_minute INTEGER"))
 
 
 async def close_db() -> None:

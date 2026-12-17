@@ -23,6 +23,9 @@ from app.schemas.completion import ChatCompletionRequest, ChatCompletionResponse
 from app.schemas.completion import ChatCompletionChoice, ChatCompletionChoiceMessage, CompletionUsage
 from app.services.api_keys import is_model_alias_permitted
 from app.services.completions import UnknownModelAliasError, execute_completion, resolve_route
+from app.services.rate_limits import consume_request
+from app.db.database import get_db
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/v1/chat", tags=["chat"])
 logger = logging.getLogger(__name__)
@@ -40,6 +43,7 @@ async def create_chat_completion(
     request: ChatCompletionRequest,
     http_request: Request,
     gateway_key: GatewayAPIKey = Depends(require_gateway_api_key),
+    session: AsyncSession = Depends(get_db),
 ) -> ChatCompletionResponse:
     """Execute the primary route and at most one eligible configured fallback."""
     try:
@@ -48,6 +52,18 @@ async def create_chat_completion(
         return _error(400, "Unknown model alias", "invalid_request_error", "model_not_found")
     if not is_model_alias_permitted(gateway_key, request.model):
         return _error(403, "API key is not permitted to use this model", "permission_error", "model_forbidden")
+
+    try:
+        limit, remaining, reset, allowed = await consume_request(session, gateway_key)
+    except Exception:
+        logger.exception("Rate limit database operation failed")
+        return _error(503, "Request capacity service unavailable", "server_error", "rate_limit_unavailable")
+    headers = {"X-RateLimit-Limit": str(limit), "X-RateLimit-Remaining": str(remaining), "X-RateLimit-Reset": str(reset)}
+    if not allowed:
+        headers["Retry-After"] = str(max(1, reset - int(time.time())))
+        response = _error(429, "Rate limit exceeded", "rate_limit_error", "rate_limit_exceeded")
+        response.headers.update(headers)
+        return response
 
     registry = getattr(http_request.app.state, "providers", None)
     if registry is None:
@@ -77,7 +93,7 @@ async def create_chat_completion(
             completion_tokens=result.completion_tokens,
             total_tokens=result.total_tokens,
         )
-    return ChatCompletionResponse(
+    response = ChatCompletionResponse(
         id=result.completion_id,
         object="chat.completion",
         created=int(time.time()),
@@ -91,3 +107,4 @@ async def create_chat_completion(
         ],
         usage=usage,
     )
+    return JSONResponse(content=response.model_dump(mode="json"), headers=headers)
