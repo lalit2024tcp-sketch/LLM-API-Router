@@ -269,9 +269,8 @@ def test_rate_limited_request_has_headers_and_skips_providers(provider_registry,
             record.rate_limit_per_minute = 1
             await session.commit()
 
-    import anyio
     monkeypatch.setattr("app.api.completions.time.time", lambda: 125)
-    anyio.run(set_limit)
+    client.portal.call(set_limit)
     payload = {"model": "fast", "messages": [{"role": "user", "content": "Hi"}]}
     first = client.post("/v1/chat/completions", json=payload)
     calls = sum(len(provider.calls) for provider in adapters.values())
@@ -291,8 +290,7 @@ def _set_key_limit(client, key_id, limit):
             record.rate_limit_per_minute = limit
             await session.commit()
 
-    import anyio
-    anyio.run(update)
+    client.portal.call(update)
 
 
 def _usage_rows(client):
@@ -300,8 +298,7 @@ def _usage_rows(client):
         async with client._rate_test_session_factory() as session:
             return list((await session.scalars(select(RequestUsageLog).order_by(RequestUsageLog.id))).all())
 
-    import anyio
-    return anyio.run(read)
+    return client.portal.call(read)
 
 
 def test_success_persists_one_private_usage_record_and_request_id(provider_registry):
@@ -462,3 +459,146 @@ def test_rate_limit_database_failure_returns_sanitized_503(provider_registry, mo
     assert response.status_code == 503
     assert all(secret not in response.text for secret in ("SQLITE_PATH", "/private/secret.db", "SELECT", "credentials", "RuntimeError"))
     assert all(not provider.calls for provider in adapters.values())
+
+
+def test_admin_summary_and_key_listing_require_admin_and_exclude_secrets(provider_registry, monkeypatch):
+    from types import SimpleNamespace
+    client, _adapters, credentials = provider_registry
+    monkeypatch.setattr("app.api.auth.get_settings", lambda: SimpleNamespace(admin_api_key="admin-secret"))
+    client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
+    denied = client.get("/admin/usage/summary", headers={"X-Admin-API-Key": credentials["all"].api_key})
+    summary = client.get("/admin/usage/summary", headers={"X-Admin-API-Key": "admin-secret"})
+    keys = client.get("/admin/api-keys", headers={"X-Admin-API-Key": "admin-secret"})
+    assert denied.status_code == 401
+    assert summary.status_code == keys.status_code == 200
+    assert summary.json()["total_requests"] == 1
+    assert summary.json()["prompt_tokens"] == 3
+    assert credentials["all"].api_key not in keys.text
+    assert "key_hash" not in keys.text
+
+
+def test_admin_key_revocation_is_idempotent_and_blocks_gateway_auth(provider_registry, monkeypatch):
+    from types import SimpleNamespace
+    client, _adapters, credentials = provider_registry
+    monkeypatch.setattr("app.api.auth.get_settings", lambda: SimpleNamespace(admin_api_key="admin-secret"))
+    headers = {"X-Admin-API-Key": "admin-secret"}
+    path = f"/admin/api-keys/{credentials['all'].id}/revoke"
+    client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
+    first = client.post(path, headers=headers)
+    revoked_at = first.json()["revoked_at"]
+    second = client.post(path, headers=headers)
+    attempt = client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]}, headers={"Authorization": f"Bearer {credentials['all'].api_key}"})
+    missing = client.post("/admin/api-keys/99999/revoke", headers=headers)
+    assert first.status_code == second.status_code == 200
+    assert second.json()["revoked_at"] == revoked_at
+    assert attempt.status_code == 401
+    assert missing.status_code == 404
+    historical = client.get("/admin/usage?gateway_api_key_id={}".format(credentials["all"].id), headers=headers)
+    assert historical.status_code == 200 and historical.json()["total"] == 1
+
+
+def _admin(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr("app.api.auth.get_settings", lambda: SimpleNamespace(admin_api_key="admin-secret"))
+    return {"X-Admin-API-Key": "admin-secret"}
+
+
+def test_admin_utc_serialization_is_stable_for_key_and_usage(provider_registry, monkeypatch):
+    client, _adapters, credentials = provider_registry
+    headers = _admin(monkeypatch)
+    response = client.post(f"/admin/api-keys/{credentials['all'].id}/revoke", headers=headers)
+    repeated = client.post(f"/admin/api-keys/{credentials['all'].id}/revoke", headers=headers)
+    assert response.json()["revoked_at"].endswith("+00:00")
+    assert repeated.json()["revoked_at"] == response.json()["revoked_at"]
+
+    client.headers["Authorization"] = f"Bearer {credentials['limited'].api_key}"
+    client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
+    listed = client.get("/admin/usage?limit=1", headers=headers)
+    created = client.get("/admin/api-keys?limit=2", headers=headers)
+    assert listed.json()["items"][0]["created_at"].endswith("+00:00")
+    assert all(item["created_at"].endswith("+00:00") for item in created.json()["items"])
+
+
+def test_admin_authentication_and_empty_usage_summary(provider_registry, monkeypatch):
+    client, _adapters, credentials = provider_registry
+    headers = _admin(monkeypatch)
+    assert client.get("/admin/usage/summary").status_code == 401
+    assert client.get("/admin/usage/summary", headers={"X-Admin-API-Key": "wrong"}).status_code == 401
+    assert client.get("/admin/usage/summary", headers={"X-Admin-API-Key": credentials["all"].api_key}).status_code == 401
+    monkeypatch.setattr("app.api.auth.get_settings", lambda: __import__("types").SimpleNamespace(admin_api_key=None))
+    assert client.get("/admin/usage/summary", headers={"X-Admin-API-Key": "admin-secret"}).status_code == 401
+    monkeypatch.setattr("app.api.auth.get_settings", lambda: __import__("types").SimpleNamespace(admin_api_key="admin-secret"))
+    empty = client.get("/admin/usage/summary", headers=headers).json()
+    assert empty["total_requests"] == empty["successful_requests"] == empty["failed_requests"] == 0
+    assert empty["prompt_tokens"] == empty["completion_tokens"] == empty["total_tokens"] == 0
+
+
+def test_usage_summary_filters_and_pagination(provider_registry, monkeypatch):
+    client, _adapters, credentials = provider_registry
+    headers = _admin(monkeypatch)
+    client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
+    first = client.get("/admin/usage/summary?gateway_api_key_id={}&requested_alias=fast&provider=groq&model=openai%2Fgpt-oss-120b&outcome=success&status_code=200".format(credentials["all"].id), headers=headers)
+    assert first.status_code == 200
+    assert first.json()["total_requests"] == first.json()["successful_requests"] == 1
+    assert first.json()["prompt_tokens"] == 3 and first.json()["usage_unavailable_requests"] == 0
+    page = client.get("/admin/usage?limit=1&offset=0&requested_alias=fast", headers=headers)
+    assert page.status_code == 200 and page.json()["total"] == 1 and len(page.json()["items"]) == 1
+    assert client.get("/admin/usage?offset=-1", headers=headers).status_code == 422
+    assert client.get("/admin/usage?limit=201", headers=headers).status_code == 422
+    assert client.get("/admin/usage/summary?start_time=2026-12-18T00:00:00Z&end_time=2026-12-17T00:00:00Z", headers=headers).status_code == 422
+
+
+def _seed_admin_usage(client, all_key_id, limited_key_id):
+    from datetime import datetime
+
+    async def seed():
+        async with client._rate_test_session_factory() as session:
+            session.add_all([
+                RequestUsageLog(request_id="seed-success", gateway_api_key_id=all_key_id, requested_alias="fast", primary_provider="groq", primary_model="model-a", selected_provider="nvidia", selected_model="model-b", status_code=200, outcome="success", latency_ms=10, prompt_tokens=4, completion_tokens=5, total_tokens=9, fallback_attempted=True, fallback_used=True, error_category=None, created_at=datetime(2026, 12, 17, 12, 0, 0)),
+                RequestUsageLog(request_id="seed-failure", gateway_api_key_id=limited_key_id, requested_alias="reasoning", primary_provider="gemini", primary_model="model-c", selected_provider="gemini", selected_model="model-c", status_code=502, outcome="upstream_error", latency_ms=20, prompt_tokens=None, completion_tokens=None, total_tokens=None, fallback_attempted=True, fallback_used=False, error_category="provider_error", created_at=datetime(2026, 12, 17, 13, 0, 0)),
+                RequestUsageLog(request_id="seed-limited", gateway_api_key_id=limited_key_id, requested_alias="fast", primary_provider="groq", primary_model="model-a", selected_provider=None, selected_model=None, status_code=429, outcome="rate_limited", latency_ms=1, prompt_tokens=None, completion_tokens=None, total_tokens=None, fallback_attempted=False, fallback_used=False, error_category="rate_limit", created_at=datetime(2026, 12, 17, 13, 0, 0)),
+            ])
+            await session.commit()
+
+    client.portal.call(seed)
+
+
+def test_seeded_usage_aggregates_filters_dates_and_stable_pages(provider_registry, monkeypatch):
+    client, _adapters, credentials = provider_registry
+    headers = _admin(monkeypatch)
+    _seed_admin_usage(client, credentials["all"].id, credentials["limited"].id)
+    summary = client.get("/admin/usage/summary", headers=headers).json()
+    assert (summary["total_requests"], summary["successful_requests"], summary["failed_requests"], summary["rate_limited_requests"]) == (3, 1, 1, 1)
+    assert (summary["prompt_tokens"], summary["completion_tokens"], summary["total_tokens"]) == (4, 5, 9)
+    assert summary["usage_unavailable_requests"] == 2
+    assert (summary["fallback_attempts"], summary["fallback_successes"]) == (2, 1)
+
+    filters = [
+        "gateway_api_key_id={}".format(credentials["all"].id), "requested_alias=reasoning", "provider=nvidia",
+        "model=model-b", "outcome=rate_limited", "status_code=502",
+    ]
+    for query in filters:
+        response = client.get(f"/admin/usage?{query}", headers=headers)
+        assert response.status_code == 200 and response.json()["total"] == 1, query
+    start_only = client.get("/admin/usage?start_time=2026-12-17T13:00:00Z", headers=headers).json()
+    end_only = client.get("/admin/usage?end_time=2026-12-17T12:00:00Z", headers=headers).json()
+    assert start_only["total"] == 2 and end_only["total"] == 1
+    naive = client.get("/admin/usage?start_time=2026-12-17T13:00:00&end_time=2026-12-17T13:00:00", headers=headers).json()
+    aware = client.get("/admin/usage?start_time=2026-12-17T13:00:00Z&end_time=2026-12-17T13:00:00%2B00:00", headers=headers).json()
+    assert [item["request_id"] for item in naive["items"]] == [item["request_id"] for item in aware["items"]]
+    boundary = client.get("/admin/usage?start_time=2026-12-17T13:00:00Z&end_time=2026-12-17T13:00:00Z", headers=headers).json()
+    assert boundary["total"] == 2
+    page = client.get("/admin/usage?limit=1", headers=headers).json()
+    assert page["total"] == 3 and page["items"][0]["request_id"] == "seed-limited"
+    second = client.get("/admin/usage?limit=1&offset=1", headers=headers).json()
+    assert second["items"][0]["request_id"] == "seed-failure"
+
+
+def test_api_key_pagination_is_bounded_and_stable(provider_registry, monkeypatch):
+    client, _adapters, _credentials = provider_registry
+    headers = _admin(monkeypatch)
+    first = client.get("/admin/api-keys?limit=1", headers=headers).json()
+    second = client.get("/admin/api-keys?limit=1&offset=1", headers=headers).json()
+    assert first["total"] == 2 and len(first["items"]) == len(second["items"]) == 1
+    assert first["items"][0]["id"] != second["items"][0]["id"]
+    assert client.get("/admin/api-keys?limit=201", headers=headers).status_code == 422

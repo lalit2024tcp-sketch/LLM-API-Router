@@ -2,19 +2,21 @@ from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.db import database
 
 
-@pytest.fixture
-def temporary_engine(tmp_path, monkeypatch):
+@pytest_asyncio.fixture
+async def temporary_engine(tmp_path, monkeypatch):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}", echo=False)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     monkeypatch.setattr(database, "engine", engine)
     monkeypatch.setattr(database, "async_session_factory", factory)
     yield engine
+    await engine.dispose()
 
 
 @pytest.mark.asyncio
