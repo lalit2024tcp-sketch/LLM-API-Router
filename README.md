@@ -101,6 +101,13 @@ app/
 config/
   providers.yaml
   routing.yaml
+docs/
+  architecture.md
+  api-reference.md
+  installation.md
+  configuration.md
+  demo.md
+  assets/screenshots/  manual captures pending
 scripts/
   provision_gateway_key.py
   _provider_smoke.py and smoke_*.py
