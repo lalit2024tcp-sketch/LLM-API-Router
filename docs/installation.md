@@ -61,7 +61,7 @@ Replace the provider placeholders for providers you plan to use. The correspondi
 
 The template also includes an admin-key placeholder. Replace it with a long, unique secret if you plan to call admin endpoints; otherwise remove the placeholder or leave the admin setting unset so admin authentication fails closed. Never use the literal template placeholder as a credential.
 
-`.env` is ignored by Git, while `.env.example` is intentionally kept as a placeholder template. Do not commit `.env`, paste secrets into source files, or include them in issue reports. Settings are read from the process environment and `.env`. The current environment-variable table is in the [README](../README.md#environment-variables); a separate environment configuration guide is forthcoming.
+`.env` is ignored by Git, while `.env.example` is intentionally kept as a placeholder template. Do not commit `.env`, paste secrets into source files, or include them in issue reports. Settings are read from the process environment and `.env`. See the [configuration reference](configuration.md) for the complete environment-variable table and routing details.
 
 ## Configure model routing
 

@@ -44,6 +44,7 @@ The FastAPI application owns provider adapters for its lifespan. The routing ser
 See [docs/architecture.md](docs/architecture.md) for architecture diagrams and detailed request flows.
 See [docs/api-reference.md](docs/api-reference.md) for endpoint contracts, request examples, authentication, and error responses.
 See [docs/installation.md](docs/installation.md) for Windows installation, local setup, and troubleshooting.
+See [docs/configuration.md](docs/configuration.md) for environment variables, provider credentials, routing, timeouts, and database settings.
 
 ## Providers and models
 
