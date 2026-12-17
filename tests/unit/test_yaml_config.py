@@ -31,6 +31,22 @@ def test_valid_routing_configuration_loads(tmp_path: Path) -> None:
     assert "fast" in load_routing_config(path).models
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "models: {}\n",
+        "models:\n  fast:\n    primary:\n      provider: groq\n",
+        "models:\n  fast:\n    primary:\n      provider: ''\n      model: model-id\n",
+        "models:\n  fast:\n    primary:\n      provider: groq\n      model: model-id\n    fallback: {}\n",
+    ],
+    ids=["empty-models", "missing-model-id", "empty-provider", "malformed-fallback"],
+)
+def test_incomplete_or_empty_routing_entries_are_rejected(tmp_path: Path, content: str) -> None:
+    path = write_yaml(tmp_path / "routing.yaml", content)
+    with pytest.raises(ValidationError):
+        load_routing_config(path)
+
+
 def test_missing_file_raises_clear_error(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="configuration file not found"):
         load_provider_config(tmp_path / "missing.yaml")
@@ -113,3 +129,15 @@ def test_default_paths_are_project_root_relative_after_cwd_change(
     config = load_app_config()
     assert set(config.providers.providers) == {"gemini", "groq", "nvidia"}
     assert set(config.routing.models) == {"fast", "balanced", "reasoning"}
+    assert {
+        alias: (
+            route.primary.provider,
+            route.primary.model,
+            (route.fallback.provider, route.fallback.model) if route.fallback else None,
+        )
+        for alias, route in config.routing.models.items()
+    } == {
+        "fast": ("groq", "openai/gpt-oss-120b", ("nvidia", "minimaxai/minimax-m3.1-flash")),
+        "balanced": ("gemini", "gemini-3.8-flash", ("nvidia", "qwen/qwen4-35b-a3b")),
+        "reasoning": ("nvidia", "qwen/qwen4-35b-a3b", ("groq", "openai/gpt-oss-120b")),
+    }

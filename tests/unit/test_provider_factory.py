@@ -100,3 +100,30 @@ def test_provider_config_resolves_each_environment_name(monkeypatch):
     config = connection_config("nvidia", "minimaxai/minimax-m3.1-flash")
     assert config.api_key == "offline-test-key"
     assert config.model_id == "minimaxai/minimax-m3.1-flash"
+
+
+@pytest.mark.parametrize("value", [None, "", " \t "], ids=["missing", "empty", "whitespace"])
+def test_connection_config_rejects_missing_or_blank_credentials(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("NVIDIA_API_KEY", value)
+
+    with pytest.raises(ValueError) as exc:
+        connection_config("nvidia", "qwen/qwen4-35b-a3b")
+
+    assert str(exc.value) == "Missing required provider credential environment variable: NVIDIA_API_KEY"
+
+
+@pytest.mark.asyncio
+async def test_registry_skips_whitespace_only_provider_credentials(monkeypatch):
+    for variable in ("GEMINI_API_KEY", "GROQ_API_KEY", "NVIDIA_API_KEY"):
+        monkeypatch.setenv(variable, " \t ")
+    registry = ProviderRegistry()
+
+    try:
+        await registry.open()
+        assert registry.adapters == {}
+        assert registry._nvidia_client is None
+    finally:
+        await registry.close()

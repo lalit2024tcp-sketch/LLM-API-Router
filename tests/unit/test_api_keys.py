@@ -190,6 +190,21 @@ def test_admin_authentication_fails_closed_when_unconfigured(monkeypatch):
     assert exc.value.status_code == 401
 
 
+@pytest.mark.parametrize("blank_secret", ["", " \t "])
+def test_admin_authentication_rejects_blank_configured_secrets(monkeypatch, blank_secret):
+    monkeypatch.setattr(
+        auth,
+        "get_settings",
+        lambda: SimpleNamespace(admin_api_key=blank_secret),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        auth.require_admin_api_key(admin_api_key=blank_secret)
+
+    assert exc.value.status_code == 401
+    assert "credentials" in exc.value.detail
+
+
 def test_admin_authentication_accepts_configured_credential(monkeypatch):
     monkeypatch.setattr(auth, "get_settings", lambda: SimpleNamespace(admin_api_key="admin-secret"))
     assert auth.require_admin_api_key(admin_api_key="admin-secret") is None

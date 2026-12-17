@@ -18,7 +18,7 @@ def connection_config(provider_name: str, model_id: str) -> ProviderConnectionCo
     """Resolve a provider's YAML connection settings and named environment key."""
     provider: ProviderConfig = load_provider_config().providers[provider_name]
     api_key = os.getenv(provider.api_key_env)
-    if not api_key:
+    if not api_key or not api_key.strip():
         raise ValueError(f"Missing required provider credential environment variable: {provider.api_key_env}")
     return ProviderConnectionConfig(provider.base_url or "", api_key, model_id, get_settings().request_timeout_seconds)
 
@@ -52,7 +52,7 @@ class ProviderRegistry:
         for name, model_id in targets:
             provider = providers[name]
             api_key = os.getenv(provider.api_key_env)
-            if not api_key:
+            if not api_key or not api_key.strip():
                 continue
             if provider.kind == "gemini":
                 self.adapters[(name, model_id)] = GeminiAdapter(api_key, model_id, timeout=get_settings().gemini_timeout_seconds)

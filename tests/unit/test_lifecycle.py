@@ -100,3 +100,32 @@ async def test_lifespan_cleans_up_when_database_initialization_fails(monkeypatch
             pytest.fail("Application must not start when database initialization fails")
 
     assert events == ["database_init", "providers_close", "database_close"]
+
+
+@pytest.mark.asyncio
+async def test_lifespan_cleans_up_when_provider_initialization_fails(monkeypatch):
+    events = []
+
+    class PartiallyInitializedProviderRegistry:
+        async def open(self):
+            events.append("providers_open")
+            raise RuntimeError("private provider configuration diagnostic")
+
+        async def close(self):
+            events.append("providers_close")
+
+    async def init_database():
+        events.append("database_init")
+
+    async def close_database():
+        events.append("database_close")
+
+    monkeypatch.setattr(main, "ProviderRegistry", PartiallyInitializedProviderRegistry)
+    monkeypatch.setattr(main, "init_db", init_database)
+    monkeypatch.setattr(main, "close_db", close_database)
+
+    with pytest.raises(RuntimeError, match="private provider configuration diagnostic"):
+        async with main.lifespan(main.app):
+            pytest.fail("Application must not start when provider initialization fails")
+
+    assert events == ["database_init", "providers_open", "providers_close", "database_close"]

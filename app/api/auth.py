@@ -62,6 +62,7 @@ def require_admin_api_key(
     configured_key = get_settings().admin_api_key
     if (
         not configured_key
+        or not configured_key.strip()
         or admin_api_key is None
         or not secrets.compare_digest(
             admin_api_key.encode("utf-8"), configured_key.encode("utf-8")
