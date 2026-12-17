@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import main
 from app.core.yaml_config import load_routing_config
 from app.db.database import get_db
-from app.db.models import Base, RequestUsageLog
+from app.db.models import APIKeyRateLimit, Base, RequestUsageLog
 from app.main import app
 from app.providers.base import (
     CompletionResult,
@@ -347,6 +347,14 @@ def test_success_persists_one_private_usage_record_and_request_id(provider_regis
     assert row.fallback_attempted is False and row.fallback_used is False
     assert prompt not in repr(row) and "answer" not in repr(row)
     assert credentials["all"].api_key not in repr(row)
+
+    async def read_quota():
+        async with client._rate_test_session_factory() as session:
+            return await session.get(APIKeyRateLimit, credentials["all"].id)
+
+    quota = client.portal.call(read_quota)
+    assert quota is not None
+    assert quota.request_count == 1
 
 
 def test_missing_usage_is_stored_as_null(provider_registry):

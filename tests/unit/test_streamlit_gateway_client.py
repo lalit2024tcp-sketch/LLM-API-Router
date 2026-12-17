@@ -61,6 +61,40 @@ def test_chat_client_preserves_response_metadata(monkeypatch):
     assert result.fallback.primary_provider == "gemini"
 
 
+def test_chat_client_sends_gateway_url_auth_alias_and_full_message_history(monkeypatch):
+    calls = []
+
+    def fake_post(url, **kwargs):
+        calls.append((url, kwargs))
+        return FakeResponse(completion_payload())
+
+    monkeypatch.setattr("streamlit_app.gateway_client.httpx.post", fake_post)
+    messages = [
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": "Hello"},
+        {"role": "user", "content": "Follow up"},
+    ]
+
+    result, error = send_chat_completion(
+        "http://127.0.0.1:8000/",
+        "gateway-key",
+        "balanced",
+        messages,
+    )
+
+    assert error is None
+    assert result is not None and result.content == "Hello"
+    assert len(calls) == 1
+    url, kwargs = calls[0]
+    assert url == "http://127.0.0.1:8000/v1/chat/completions"
+    assert kwargs["headers"] == {"Authorization": "Bearer gateway-key"}
+    assert kwargs["json"] == {
+        "model": "balanced",
+        "messages": messages,
+        "stream": False,
+    }
+
+
 def test_chat_client_parses_successful_fallback_metadata(monkeypatch):
     monkeypatch.setattr(
         "streamlit_app.gateway_client.httpx.post",
