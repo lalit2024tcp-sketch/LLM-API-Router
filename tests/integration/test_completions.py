@@ -413,6 +413,7 @@ def test_rate_limited_request_has_headers_and_skips_providers(provider_registry,
     assert second.status_code == 429
     assert second.headers["x-ratelimit-limit"] == "1"
     assert second.headers["x-ratelimit-remaining"] == "0"
+    assert second.headers["x-ratelimit-reset"] == "180"
     assert second.headers["retry-after"] == "55"
     assert sum(len(provider.calls) for provider in adapters.values()) == calls
 
@@ -528,6 +529,29 @@ def test_usage_log_failure_does_not_change_success(provider_registry, monkeypatc
     response = client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
     assert response.status_code == 200
     assert len(adapters[("groq", "openai/gpt-oss-120b")].calls) == 1
+
+
+def test_usage_log_failure_does_not_replace_provider_failure(provider_registry, monkeypatch):
+    client, adapters, _credentials = provider_registry
+    adapters[("groq", "openai/gpt-oss-120b")].error = ProviderRequestError(
+        "private provider diagnostic", 400
+    )
+
+    async def fail(_session, **_fields):
+        raise RuntimeError("private database diagnostic")
+
+    monkeypatch.setattr("app.api.completions.persist_usage_log", fail)
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]},
+    )
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "provider_error"
+    assert response.json()["error"]["message"] == "Upstream provider request failed"
+    assert "private" not in response.text
+    assert len(adapters[("groq", "openai/gpt-oss-120b")].calls) == 1
+    assert adapters[("nvidia", "minimaxai/minimax-m3.1-flash")].calls == []
 
 
 def test_invalid_aliases_do_not_consume_quota(provider_registry):
