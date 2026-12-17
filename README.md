@@ -41,6 +41,8 @@ Client / Streamlit demo
 
 The FastAPI application owns provider adapters for its lifespan. The routing service resolves aliases from <code>config/routing.yaml</code>; it does not maintain a second model list. The Streamlit app is a separate HTTP client of the gateway.
 
+See [docs/architecture.md](docs/architecture.md) for architecture diagrams and detailed request flows.
+
 ## Providers and models
 
 | Provider | Integration | Model |
@@ -112,11 +114,11 @@ Provider credentials are optional at startup. The registry skips providers witho
 
 ## Local setup
 
-Clone the repository using its published URL. Replace the placeholder below with that URL:
+Clone the repository:
 
 ~~~powershell
-git clone <repository-url> ModelSwitch
-Set-Location ModelSwitch
+git clone https://github.com/lalit2024tcp-sketch/LLM-API-Router.git
+Set-Location LLM-API-Router
 ~~~
 
 Create and activate a virtual environment, then install the project dependencies:
