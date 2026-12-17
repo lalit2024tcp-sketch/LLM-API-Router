@@ -45,6 +45,11 @@ See [docs/architecture.md](docs/architecture.md) for architecture diagrams and d
 See [docs/api-reference.md](docs/api-reference.md) for endpoint contracts, request examples, authentication, and error responses.
 See [docs/installation.md](docs/installation.md) for Windows installation, local setup, and troubleshooting.
 See [docs/configuration.md](docs/configuration.md) for environment variables, provider credentials, routing, timeouts, and database settings.
+See [docs/demo.md](docs/demo.md) for the demo screenshot gallery and copy/paste API requests.
+
+## Demo
+
+The [demo guide](docs/demo.md) explains the Streamlit workflow, includes practical API examples, and lists the screenshots to capture manually. The screenshot gallery is awaiting genuine captures from the running application.
 
 ## Providers and models
 
