@@ -269,6 +269,7 @@ def test_missing_and_malformed_gateway_credentials_do_not_reach_providers(provid
     )
 
     assert missing.status_code == malformed.status_code == 401
+    assert missing.json()["detail"] == malformed.json()["detail"] == "Invalid or missing API credentials"
     assert all(provider.calls == [] for provider in adapters.values())
 
 
@@ -549,7 +550,7 @@ def test_invalid_aliases_do_not_consume_quota(provider_registry):
 
 
 def test_invalid_credentials_do_not_consume_quota(provider_registry):
-    client, _adapters, credentials = provider_registry
+    client, adapters, credentials = provider_registry
     _set_key_limit(client, credentials["all"].id, 1)
     payload = {"model": "fast", "messages": [{"role": "user", "content": "Hi"}]}
     saved_authorization = client.headers.pop("Authorization")
@@ -558,11 +559,61 @@ def test_invalid_credentials_do_not_consume_quota(provider_registry):
     finally:
         client.headers["Authorization"] = saved_authorization
     malformed = client.post("/v1/chat/completions", json=payload, headers={"Authorization": "Bearer malformed"})
+    unsupported = client.post("/v1/chat/completions", json=payload, headers={"Authorization": "Basic anything"})
+    empty_bearer = client.post("/v1/chat/completions", json=payload, headers={"Authorization": "Bearer "})
     unknown = client.post("/v1/chat/completions", json=payload, headers={"Authorization": f"Bearer msw_{'A' * 43}"})
+    assert [missing.status_code, malformed.status_code, unsupported.status_code, empty_bearer.status_code, unknown.status_code] == [401] * 5
+    assert all(
+        response.json()["detail"] == "Invalid or missing API credentials"
+        for response in (missing, malformed, unsupported, empty_bearer, unknown)
+    )
+    assert len(_usage_rows(client)) == 0
+    assert all(provider.calls == [] for provider in adapters.values())
     valid = client.post("/v1/chat/completions", json=payload, headers={"Authorization": f"Bearer {credentials['all'].api_key}"})
-    assert [missing.status_code, malformed.status_code, unknown.status_code] == [401, 401, 401]
     assert valid.status_code == 200
     assert valid.headers["x-ratelimit-remaining"] == "0"
+    assert len(_usage_rows(client)) == 1
+
+
+def test_inactive_and_revoked_credentials_have_no_request_side_effects(provider_registry):
+    from datetime import datetime, timezone
+
+    client, adapters, credentials = provider_registry
+    key = credentials["all"]
+
+    async def set_key_state(active, revoked_at):
+        async with client._rate_test_session_factory() as session:
+            record = await session.get(GatewayAPIKey, key.id)
+            record.is_active = active
+            record.revoked_at = revoked_at
+            await session.commit()
+
+    async def read_quota():
+        async with client._rate_test_session_factory() as session:
+            return await session.get(APIKeyRateLimit, key.id)
+
+    def assert_rejected_without_side_effects(response):
+        assert response.status_code == 401
+        assert response.json()["detail"] == "Invalid or missing API credentials"
+        assert len(_usage_rows(client)) == 0
+        assert client.portal.call(read_quota) is None
+        assert all(provider.calls == [] for provider in adapters.values())
+
+    client.portal.call(set_key_state, False, None)
+    inactive = client.post(
+        "/v1/chat/completions",
+        json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]},
+        headers={"Authorization": f"Bearer {key.api_key}"},
+    )
+    assert_rejected_without_side_effects(inactive)
+
+    client.portal.call(set_key_state, True, datetime.now(timezone.utc))
+    revoked = client.post(
+        "/v1/chat/completions",
+        json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]},
+        headers={"Authorization": f"Bearer {key.api_key}"},
+    )
+    assert_rejected_without_side_effects(revoked)
 
 
 def test_fallback_consumes_one_gateway_quota_unit(provider_registry):
@@ -609,13 +660,43 @@ def test_admin_summary_and_key_listing_require_admin_and_exclude_secrets(provide
     client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
     denied = client.get("/admin/usage/summary", headers={"X-Admin-API-Key": credentials["all"].api_key})
     summary = client.get("/admin/usage/summary", headers={"X-Admin-API-Key": "admin-secret"})
+    usage = client.get("/admin/usage", headers={"X-Admin-API-Key": "admin-secret"})
     keys = client.get("/admin/api-keys", headers={"X-Admin-API-Key": "admin-secret"})
     assert denied.status_code == 401
-    assert summary.status_code == keys.status_code == 200
+    assert summary.status_code == usage.status_code == keys.status_code == 200
     assert summary.json()["total_requests"] == 1
     assert summary.json()["prompt_tokens"] == 3
     assert credentials["all"].api_key not in keys.text
     assert "key_hash" not in keys.text
+    assert credentials["all"].api_key not in usage.text
+    assert "key_hash" not in usage.text
+    assert '"Hi"' not in usage.text and '"answer"' not in usage.text
+
+
+@pytest.mark.parametrize(
+    "method, path",
+    [
+        ("GET", "/admin/usage/summary"),
+        ("GET", "/admin/usage"),
+        ("GET", "/admin/api-keys"),
+        ("POST", "/admin/api-keys/1/revoke"),
+    ],
+)
+@pytest.mark.parametrize("admin_header", [None, "", "wrong-secret"], ids=["missing", "empty", "wrong"])
+def test_every_admin_endpoint_rejects_invalid_admin_credentials(
+    provider_registry, monkeypatch, method, path, admin_header
+):
+    from types import SimpleNamespace
+
+    client, _adapters, _credentials = provider_registry
+    monkeypatch.setattr("app.api.auth.get_settings", lambda: SimpleNamespace(admin_api_key="admin-secret"))
+    headers = {} if admin_header is None else {"X-Admin-API-Key": admin_header}
+
+    response = client.request(method, path, headers=headers)
+
+    assert response.status_code == 401
+    assert "admin-secret" not in response.text
+    assert "wrong-secret" not in response.text
 
 
 def test_admin_key_revocation_is_idempotent_and_blocks_gateway_auth(provider_registry, monkeypatch):

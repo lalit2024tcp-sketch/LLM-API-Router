@@ -30,7 +30,14 @@ async def session():
 
 
 @pytest.mark.asyncio
-async def test_provision_returns_plaintext_once_and_stores_only_hash_and_prefix(session):
+async def test_provision_returns_plaintext_once_and_stores_only_hash_and_prefix(session, monkeypatch):
+    token_sizes = []
+
+    def deterministic_token_urlsafe(nbytes):
+        token_sizes.append(nbytes)
+        return "A" * 43
+
+    monkeypatch.setattr("app.services.api_keys.secrets.token_urlsafe", deterministic_token_urlsafe)
     provisioned = await provision_gateway_api_key(
         session,
         name="  test client  ",
@@ -49,6 +56,7 @@ async def test_provision_returns_plaintext_once_and_stores_only_hash_and_prefix(
     assert record.is_active is True
     assert record.revoked_at is None
     assert record.created_at is not None
+    assert token_sizes == [32]
     assert "api_key" not in GatewayAPIKey.__table__.columns
     assert provisioned.api_key not in repr(record)
     assert provisioned.api_key not in repr(provisioned)
@@ -151,8 +159,8 @@ async def test_each_routing_alias_can_be_authorized_independently(session):
 
 @pytest.mark.parametrize(
     "provided",
-    [None, "wrong-secret"],
-    ids=["missing", "invalid"],
+    [None, "", "wrong-secret"],
+    ids=["missing", "empty", "invalid"],
 )
 def test_admin_authentication_rejects_missing_and_invalid_credentials(monkeypatch, provided):
     monkeypatch.setattr(auth, "get_settings", lambda: SimpleNamespace(admin_api_key="admin-secret"))
