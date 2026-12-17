@@ -71,3 +71,32 @@ async def test_lifespan_successfully_closes_providers_then_database(monkeypatch)
         "providers_close",
         "database_close",
     ]
+
+
+@pytest.mark.asyncio
+async def test_lifespan_cleans_up_when_database_initialization_fails(monkeypatch):
+    events = []
+
+    class ProviderRegistryStub:
+        async def open(self):
+            events.append("providers_open")
+
+        async def close(self):
+            events.append("providers_close")
+
+    async def fail_database_initialization():
+        events.append("database_init")
+        raise RuntimeError("private database diagnostic")
+
+    async def close_database():
+        events.append("database_close")
+
+    monkeypatch.setattr(main, "ProviderRegistry", ProviderRegistryStub)
+    monkeypatch.setattr(main, "init_db", fail_database_initialization)
+    monkeypatch.setattr(main, "close_db", close_database)
+
+    with pytest.raises(RuntimeError, match="private database diagnostic"):
+        async with main.lifespan(main.app):
+            pytest.fail("Application must not start when database initialization fails")
+
+    assert events == ["database_init", "providers_close", "database_close"]

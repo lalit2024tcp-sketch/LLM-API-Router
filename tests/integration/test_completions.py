@@ -10,6 +10,7 @@ from app.main import app
 from app.providers.base import (
     CompletionResult,
     ProviderRequestError,
+    ProviderTimeoutError,
     ProviderUnavailableError,
     RateLimitError,
 )
@@ -252,6 +253,35 @@ def test_invalid_request_is_rejected_by_schema(provider_registry) -> None:
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize(
+    "body, content, content_type",
+    [
+        ({}, None, None),
+        ({"model": "fast", "messages": [{"role": "tool", "content": "x"}]}, None, None),
+        ({"model": "fast", "messages": ["malformed message"]}, None, None),
+        ({"model": "fast", "messages": [{"role": "user", "content": "Hi"}], "unexpected": True}, None, None),
+        (None, "{malformed json", "application/json"),
+    ],
+    ids=["missing-fields", "invalid-role", "malformed-message", "unsupported-option", "malformed-json"],
+)
+def test_malformed_requests_return_validation_errors_without_provider_calls(
+    provider_registry, body, content, content_type
+):
+    client, adapters, _credentials = provider_registry
+    if content is None:
+        response = client.post("/v1/chat/completions", json=body)
+    else:
+        response = client.post(
+            "/v1/chat/completions",
+            content=content,
+            headers={"Content-Type": content_type},
+        )
+
+    assert response.status_code == 422
+    assert "Traceback" not in response.text
+    assert all(provider.calls == [] for provider in adapters.values())
+
+
 def test_missing_and_malformed_gateway_credentials_do_not_reach_providers(provider_registry) -> None:
     client, adapters, _credentials = provider_registry
     valid_authorization = client.headers.pop("Authorization")
@@ -353,6 +383,32 @@ def test_fallback_exhaustion_returns_sanitized_error(provider_registry) -> None:
         "primary_model_id": "openai/gpt-oss-120b",
         "failure_category": "provider_unavailable",
     }
+    assert len(primary.calls) == len(fallback.calls) == 1
+
+
+def test_fallback_timeout_returns_sanitized_gateway_timeout(provider_registry) -> None:
+    client, adapters, _credentials = provider_registry
+    primary = adapters[("groq", "openai/gpt-oss-120b")]
+    fallback = adapters[("nvidia", "minimaxai/minimax-m3.1-flash")]
+    primary.error = ProviderUnavailableError("private primary diagnostic", 503)
+    fallback.error = ProviderTimeoutError("private timeout diagnostic with secret credential")
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "fast", "messages": [{"role": "user", "content": "private prompt"}]},
+    )
+
+    assert response.status_code == 504
+    assert response.headers.get("x-request-id")
+    assert response.json()["error"]["code"] == "provider_timeout"
+    assert response.json()["error"]["metadata"] == {
+        "fallback_attempted": True,
+        "fallback_succeeded": False,
+        "primary_provider": "groq",
+        "primary_model_id": "openai/gpt-oss-120b",
+        "failure_category": "provider_timeout",
+    }
+    assert all(secret not in response.text for secret in ("private", "credential"))
     assert len(primary.calls) == len(fallback.calls) == 1
 
 
@@ -664,7 +720,7 @@ def test_upstream_failure_consumes_quota(provider_registry):
     assert limited.status_code == 429
 
 
-def test_rate_limit_database_failure_returns_sanitized_503(provider_registry, monkeypatch):
+def test_rate_limit_database_failure_returns_sanitized_503(provider_registry, monkeypatch, caplog):
     client, adapters, _credentials = provider_registry
 
     async def fail(*_args, **_kwargs):
@@ -674,6 +730,8 @@ def test_rate_limit_database_failure_returns_sanitized_503(provider_registry, mo
     response = client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
     assert response.status_code == 503
     assert all(secret not in response.text for secret in ("SQLITE_PATH", "/private/secret.db", "SELECT", "credentials", "RuntimeError"))
+    assert all(secret not in caplog.text for secret in ("SQLITE_PATH", "/private/secret.db", "SELECT", "credentials"))
+    assert "Rate limit database operation failed (RuntimeError)" in caplog.text
     assert all(not provider.calls for provider in adapters.values())
 
 

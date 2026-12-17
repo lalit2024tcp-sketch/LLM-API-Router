@@ -178,6 +178,54 @@ async def test_groq_rejects_missing_or_invalid_response_id(response_id):
     assert "secret" not in str(exc.value)
 
 
+@pytest.mark.asyncio
+async def test_groq_missing_usage_is_normalized_to_unavailable_counts():
+    response = SimpleNamespace(
+        id="id",
+        model="openai/gpt-oss-120b",
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok"), finish_reason="stop")],
+    )
+
+    class Client:
+        def __init__(self):
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **_kwargs):
+            return response
+
+        async def close(self):
+            pass
+
+    adapter = GroqAdapter("secret", response.model, client=Client())
+    result = await adapter.complete([{"role": "user", "content": "hi"}])
+
+    assert result.content == "ok"
+    assert (result.prompt_tokens, result.completion_tokens, result.total_tokens) == (None, None, None)
+    await adapter.aclose()
+
+
+@pytest.mark.asyncio
+async def test_groq_empty_choices_are_a_sanitized_provider_response_error():
+    class Client:
+        def __init__(self):
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **_kwargs):
+            return SimpleNamespace(id="id", choices=[], usage=None)
+
+        async def close(self):
+            pass
+
+    adapter = GroqAdapter("synthetic-provider-secret", "openai/gpt-oss-120b", client=Client())
+
+    with pytest.raises(ProviderResponseError, match="malformed completion response") as exc:
+        await adapter.complete([{"role": "user", "content": "private prompt"}])
+
+    assert "synthetic-provider-secret" not in str(exc.value)
+    assert "private prompt" not in str(exc.value)
+    await adapter.aclose()
+
+
 class FakeGoogleAPIError(Exception):
     def __init__(self, code: int):
         self.code = code
@@ -208,12 +256,40 @@ async def test_gemini_malformed_success_response_remains_provider_response_error
     await adapter.aclose()
 
 
+@pytest.mark.asyncio
+async def test_gemini_normalizes_text_without_usage_or_candidates():
+    client = FakeGeminiClient(SimpleNamespace(text="answer", candidates=[]))
+    adapter = GeminiAdapter("secret", "gemini-3.8-flash", client=client)
+
+    result = await adapter.complete([{"role": "user", "content": "hi"}])
+
+    assert result.content == "answer"
+    assert result.model == "gemini-3.8-flash"
+    assert result.finish_reason is None
+    assert (result.prompt_tokens, result.completion_tokens, result.total_tokens) == (None, None, None)
+    await adapter.aclose()
+
+
 class FakeSDKTimeoutError(Exception):
     pass
 
 
 class FakeSDKConnectionError(Exception):
     pass
+
+
+@pytest.mark.asyncio
+async def test_gemini_sdk_timeout_is_normalized_without_exposing_exception_message():
+    client = FakeGeminiClient(FakeSDKTimeoutError("private timeout diagnostic"))
+    adapter = GeminiAdapter("secret", "gemini-3.8-flash", client=client)
+
+    with pytest.raises(ProviderTimeoutError) as exc:
+        await adapter.complete([{"role": "user", "content": "private prompt"}])
+
+    assert "private timeout diagnostic" not in str(exc.value)
+    assert "secret" not in str(exc.value)
+    assert "private prompt" not in str(exc.value)
+    await adapter.aclose()
 
 
 @pytest.mark.parametrize(

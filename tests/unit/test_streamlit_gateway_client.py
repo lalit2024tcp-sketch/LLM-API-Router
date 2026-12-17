@@ -1,3 +1,4 @@
+import httpx
 import pytest
 
 from streamlit_app.gateway_client import send_chat_completion
@@ -235,3 +236,58 @@ def test_chat_client_keeps_friendly_http_status_errors(monkeypatch, status_code,
     assert error.message == expected_message
     assert "raw provider details" not in error.message
     assert error.fallback is None
+
+
+@pytest.mark.parametrize(
+    "exception, expected_message",
+    [
+        (httpx.ReadTimeout("private timeout detail"), "The request timed out while waiting for the gateway. Please try again."),
+        (httpx.ConnectError("private connection detail"), "Could not connect to the gateway. Check that it is running and try again."),
+    ],
+)
+def test_chat_client_sanitizes_transport_failures(monkeypatch, exception, expected_message):
+    def fail_post(*_args, **_kwargs):
+        raise exception
+
+    monkeypatch.setattr("streamlit_app.gateway_client.httpx.post", fail_post)
+    messages = [{"role": "user", "content": "Hi"}]
+    original_messages = list(messages)
+
+    result, error = send_chat_completion(
+        "http://127.0.0.1:8000",
+        "gateway-key",
+        "fast",
+        messages,
+    )
+
+    assert result is None
+    assert error is not None and error.message == expected_message
+    assert "private" not in error.message
+    assert messages == original_messages
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"choices": []},
+        {"choices": [{"message": {"role": "assistant", "content": None}}]},
+    ],
+    ids=["missing-choices", "empty-choices", "invalid-content"],
+)
+def test_chat_client_sanitizes_malformed_success_responses(monkeypatch, payload):
+    monkeypatch.setattr(
+        "streamlit_app.gateway_client.httpx.post",
+        lambda *_args, **_kwargs: FakeResponse(payload),
+    )
+
+    result, error = send_chat_completion(
+        "http://127.0.0.1:8000",
+        "gateway-key",
+        "fast",
+        [{"role": "user", "content": "Hi"}],
+    )
+
+    assert result is None
+    assert error is not None
+    assert error.message == "The gateway returned an unexpected response. Please try again."

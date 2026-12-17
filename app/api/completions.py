@@ -114,8 +114,8 @@ async def create_chat_completion(
 
     try:
         limit, remaining, reset, allowed = await consume_request(session, gateway_key)
-    except Exception:
-        logger.exception("Rate limit database operation failed")
+    except Exception as exc:
+        logger.error("Rate limit database operation failed (%s)", type(exc).__name__)
         return await finish(_error(503, "Request capacity service unavailable", "server_error", "rate_limit_unavailable"), "gateway_error", "gateway_error")
     headers = {"X-RateLimit-Limit": str(limit), "X-RateLimit-Remaining": str(remaining), "X-RateLimit-Reset": str(reset)}
     if not allowed:
