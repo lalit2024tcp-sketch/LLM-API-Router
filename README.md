@@ -42,6 +42,7 @@ Client / Streamlit demo
 The FastAPI application owns provider adapters for its lifespan. The routing service resolves aliases from <code>config/routing.yaml</code>; it does not maintain a second model list. The Streamlit app is a separate HTTP client of the gateway.
 
 See [docs/architecture.md](docs/architecture.md) for architecture diagrams and detailed request flows.
+See [docs/api-reference.md](docs/api-reference.md) for endpoint contracts, request examples, authentication, and error responses.
 
 ## Providers and models
 
