@@ -9,9 +9,10 @@ import httpx
 
 HEALTH_RESPONSE = {"status": "healthy", "service": "ModelSwitch"}
 HEALTH_TIMEOUT_SECONDS = 5.0
+CHAT_COMPLETION_TIMEOUT_SECONDS = 160.0
 
 
-def _validated_base_url(value: str) -> str:
+def normalize_gateway_base_url(value: str) -> str:
     candidate = value
     if not candidate:
         raise ValueError("Enter a gateway URL.")
@@ -55,7 +56,7 @@ def _validated_base_url(value: str) -> str:
 def check_gateway_health(base_url: str) -> tuple[bool, str]:
     """Check the public health route without using or validating an API key."""
     try:
-        normalized_url = _validated_base_url(base_url)
+        normalized_url = normalize_gateway_base_url(base_url)
     except ValueError as exc:
         return False, str(exc)
 
@@ -83,3 +84,72 @@ def check_gateway_health(base_url: str) -> tuple[bool, str]:
     if payload != HEALTH_RESPONSE:
         return False, "The gateway responded, but its health response was not recognized as healthy."
     return True, "Gateway is reachable and healthy. The API key was not validated."
+
+
+def send_chat_completion(
+    base_url: str,
+    api_key: str,
+    model_alias: str,
+    messages: list[dict[str, str]],
+) -> tuple[str | None, str | None]:
+    """Send a non-streaming conversation to the configured ModelSwitch gateway."""
+    try:
+        normalized_url = normalize_gateway_base_url(base_url)
+    except ValueError as exc:
+        return None, str(exc)
+
+    if not api_key:
+        return None, "Enter a gateway API key in the sidebar to send a message."
+
+    try:
+        response = httpx.post(
+            f"{normalized_url}/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": model_alias,
+                "messages": messages,
+                "stream": False,
+            },
+            timeout=httpx.Timeout(CHAT_COMPLETION_TIMEOUT_SECONDS, connect=5.0),
+            follow_redirects=False,
+        )
+    except httpx.TimeoutException:
+        return None, "The request timed out while waiting for the gateway. Please try again."
+    except httpx.InvalidURL:
+        return None, "The gateway URL is malformed. Check the URL in the sidebar."
+    except httpx.RequestError:
+        return None, "Could not connect to the gateway. Check that it is running and try again."
+
+    if response.is_error:
+        if response.status_code == 401:
+            return None, "The gateway rejected the API key. Check the key in the sidebar."
+        if response.status_code == 403:
+            return None, "This API key is not permitted to use the selected model."
+        if response.status_code == 429:
+            return None, "The gateway rate limit was reached. Please wait and try again."
+        if response.status_code in {502, 503, 504}:
+            return None, "The gateway could not complete the request right now. Please try again later."
+        return None, f"The gateway returned an unexpected HTTP status ({response.status_code})."
+    if response.status_code != 200:
+        return None, f"The gateway returned an unexpected HTTP status ({response.status_code})."
+
+    try:
+        payload = response.json()
+    except (ValueError, UnicodeDecodeError):
+        return None, "The gateway returned a response that was not valid JSON."
+
+    if not isinstance(payload, dict):
+        return None, "The gateway returned an unexpected response. Please try again."
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None, "The gateway returned an unexpected response. Please try again."
+    message = choices[0].get("message")
+    if (
+        not isinstance(message, dict)
+        or message.get("role") != "assistant"
+        or not isinstance(message.get("content"), str)
+        or not message["content"].strip()
+    ):
+        return None, "The gateway returned an unexpected response. Please try again."
+
+    return message["content"], None

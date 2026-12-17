@@ -1,7 +1,9 @@
 from types import SimpleNamespace
+from uuid import UUID
 
 import httpx
 import pytest
+from google.genai import types
 
 from app.providers.base import CompletionResult, ProviderAuthenticationError, ProviderConnectionError, ProviderRequestError, ProviderResponseError, ProviderSDKError, ProviderTimeoutError, ProviderUnavailableError, RateLimitError, map_sdk_error
 from app.providers.gemini import GeminiAdapter
@@ -17,6 +19,8 @@ class FakeGeminiClient:
 
     async def generate(self, **kwargs):
         self.call = kwargs
+        if isinstance(self.response, Exception):
+            raise self.response
         return self.response
 
     async def close(self):
@@ -24,17 +28,45 @@ class FakeGeminiClient:
 
 
 @pytest.mark.asyncio
-async def test_gemini_success_conversion_and_nullable_usage(monkeypatch):
-    monkeypatch.setattr("app.providers.gemini.types.Content", lambda **kw: kw)
-    monkeypatch.setattr("app.providers.gemini.types.Part", lambda **kw: kw["text"])
-    monkeypatch.setattr("app.providers.gemini.types.GenerateContentConfig", lambda **kw: kw)
-    client = FakeGeminiClient(SimpleNamespace(text="ok", usage_metadata=None, candidates=[]))
+async def test_gemini_constructs_supported_config_and_normalizes_response():
+    response = SimpleNamespace(
+        text="ok",
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=4,
+            candidates_token_count=2,
+            total_token_count=6,
+        ),
+        candidates=[SimpleNamespace(finish_reason="STOP")],
+    )
+    client = FakeGeminiClient(response)
     adapter = GeminiAdapter("secret", "gemini-3.8-flash", client=client)
-    result = await adapter.complete([{"role":"system","content":"rules"},{"role":"user","content":"hi"}], temperature=0.2, max_tokens=8)
-    assert isinstance(result, CompletionResult) and result.content == "ok"
-    assert result.prompt_tokens is None
-    assert client.call["contents"] == [{"role":"user","parts":["hi"]}]
-    assert client.call["config"]["system_instruction"] == "rules"
+    result = await adapter.complete(
+        [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+        ],
+        temperature=0.2,
+        max_tokens=8,
+    )
+    assert isinstance(result, CompletionResult)
+    assert result.content == "ok"
+    assert result.model == "gemini-3.8-flash"
+    assert str(UUID(result.completion_id)) == result.completion_id
+    assert result.finish_reason == "STOP"
+    assert (result.prompt_tokens, result.completion_tokens, result.total_tokens) == (4, 2, 6)
+
+    assert client.call["model"] == "gemini-3.8-flash"
+    contents = client.call["contents"]
+    assert [(content.role, content.parts[0].text) for content in contents] == [
+        ("user", "hi"),
+        ("model", "hello"),
+    ]
+    generation = client.call["config"]
+    assert isinstance(generation, types.GenerateContentConfig)
+    assert generation.system_instruction == "rules"
+    assert generation.temperature == 0.2
+    assert generation.max_output_tokens == 8
     await adapter.aclose()
 
 
@@ -149,6 +181,31 @@ async def test_groq_rejects_missing_or_invalid_response_id(response_id):
 class FakeGoogleAPIError(Exception):
     def __init__(self, code: int):
         self.code = code
+
+
+@pytest.mark.parametrize("status_code", [503, 504])
+@pytest.mark.asyncio
+async def test_gemini_upstream_unavailable_errors_remain_classified_for_fallback(status_code):
+    client = FakeGeminiClient(FakeGoogleAPIError(status_code))
+    adapter = GeminiAdapter("secret", "gemini-3.8-flash", client=client)
+
+    with pytest.raises(ProviderUnavailableError) as exc:
+        await adapter.complete([{"role": "user", "content": "hi"}])
+
+    assert exc.value.status_code == status_code
+    assert exc.value.upstream_exception_type == "FakeGoogleAPIError"
+    await adapter.aclose()
+
+
+@pytest.mark.asyncio
+async def test_gemini_malformed_success_response_remains_provider_response_error():
+    client = FakeGeminiClient(SimpleNamespace())
+    adapter = GeminiAdapter("secret", "gemini-3.8-flash", client=client)
+
+    with pytest.raises(ProviderResponseError, match="malformed completion response"):
+        await adapter.complete([{"role": "user", "content": "hi"}])
+
+    await adapter.aclose()
 
 
 class FakeSDKTimeoutError(Exception):

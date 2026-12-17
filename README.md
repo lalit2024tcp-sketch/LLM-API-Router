@@ -4,7 +4,7 @@ ModelSwitch provides a unified interface for multiple LLM providers through an e
 
 ## Streamlit application
 
-The Streamlit app provides the ModelSwitch welcome page, lets you configure a gateway URL and an optional API key for the current session, and can check the public `/health` endpoint. The health check does not send or validate the API key. The key is not saved to disk.
+The Streamlit app provides a chat interface through the ModelSwitch gateway. Configure the gateway URL and API key in the sidebar, select the Fast, Balanced, or Reasoning model alias, then enter a message in the chat box. The gateway applies the API key's model permissions. Conversation history lasts for the current Streamlit session and can be cleared with **Clear conversation**. The public `/health` check does not send or validate the API key. The key and conversation are not saved to disk.
 
 Run these commands from the project root in PowerShell, using the existing `.venv`:
 

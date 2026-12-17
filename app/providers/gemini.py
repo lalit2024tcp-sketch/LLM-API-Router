@@ -17,7 +17,7 @@ class GeminiAdapter:
     async def complete(self, messages: list[dict[str, str]], *, temperature: float | None = None, max_tokens: int | None = None) -> CompletionResult:
         system_text = "\n".join(m["content"] for m in messages if m["role"] == "system") or None
         contents = [types.Content(role="model" if m["role"] == "assistant" else "user", parts=[types.Part(text=m["content"])]) for m in messages if m["role"] != "system"]
-        generation = types.GenerateContentConfig(system_instruction=system_text, temperature=temperature, max_output_tokens=max_tokens, automatic_continuation=False)
+        generation = types.GenerateContentConfig(system_instruction=system_text, temperature=temperature, max_output_tokens=max_tokens)
         try:
             response = await self._client.aio.models.generate_content(model=self.model_id, contents=contents, config=generation)
         except Exception as exc:

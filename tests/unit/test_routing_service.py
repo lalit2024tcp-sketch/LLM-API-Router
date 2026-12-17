@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from app.core.yaml_config import ModelRoute, RouteTarget
 from app.providers.base import (
@@ -102,6 +103,30 @@ async def test_noneligible_primary_failure_does_not_fallback(monkeypatch, error)
     primary, fallback = FakeAdapter(error=error), FakeAdapter()
     with pytest.raises(type(error)):
         await completions.execute_completion(request(), FakeRegistry({("groq", "openai/gpt-oss-120b"): primary, ("nvidia", "qwen/qwen4-35b-a3b"): fallback}))
+    assert len(primary.calls) == 1 and fallback.calls == []
+
+
+@pytest.mark.asyncio
+async def test_pydantic_validation_error_does_not_trigger_fallback(monkeypatch):
+    monkeypatch.setattr(completions, "resolve_route", lambda _: ModelRoute(
+        primary=RouteTarget(provider="gemini", model="gemini-3.8-flash"),
+        fallback=RouteTarget(provider="nvidia", model="qwen/qwen4-35b-a3b"),
+    ))
+    with pytest.raises(ValidationError) as exc:
+        ChatCompletionRequest.model_validate({
+            "model": "balanced",
+            "messages": [{"role": "user", "content": "hello"}],
+            "unsupported": True,
+        })
+
+    primary, fallback = FakeAdapter(error=exc.value), FakeAdapter()
+    registry = FakeRegistry({
+        ("gemini", "gemini-3.8-flash"): primary,
+        ("nvidia", "qwen/qwen4-35b-a3b"): fallback,
+    })
+    with pytest.raises(ValidationError):
+        await completions.execute_completion(request("balanced"), registry)
+
     assert len(primary.calls) == 1 and fallback.calls == []
 
 
