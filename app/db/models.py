@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Index, Integer, JSON, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -38,3 +38,31 @@ class APIKeyRateLimit(Base):
     key_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     window_start: Mapped[int] = mapped_column(Integer, nullable=False)
     request_count: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class RequestUsageLog(Base):
+    __tablename__ = "request_usage_logs"
+    __table_args__ = (
+        UniqueConstraint("request_id", name="uq_request_usage_logs_request_id"),
+        Index("ix_request_usage_logs_created_at", "created_at"),
+        Index("ix_request_usage_logs_api_key_created", "gateway_api_key_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    request_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    gateway_api_key_id: Mapped[int] = mapped_column(ForeignKey("gateway_api_keys.id"), nullable=False)
+    requested_alias: Mapped[str] = mapped_column(String(100), nullable=False)
+    primary_provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    primary_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    selected_provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    selected_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    outcome: Mapped[str] = mapped_column(String(30), nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fallback_attempted: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    fallback_used: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    error_category: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))

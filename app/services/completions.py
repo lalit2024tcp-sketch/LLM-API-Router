@@ -1,6 +1,7 @@
 """Configured model-alias resolution and single-fallback completion execution."""
 
 import asyncio
+from collections.abc import Callable
 
 from app.core.config import get_settings
 from app.core.yaml_config import ModelRoute, load_routing_config
@@ -50,10 +51,13 @@ async def _invoke(adapter: CompletionProvider, request: ChatCompletionRequest) -
 async def execute_completion(
     request: ChatCompletionRequest,
     registry: ProviderRegistry,
+    on_attempt: Callable[[str, str, bool], None] | None = None,
 ) -> CompletionResult:
     """Run primary, then at most one configured fallback for eligible failures."""
     route = resolve_route(request.model)
     primary = registry.get_adapter(route.primary.provider, route.primary.model)
+    if on_attempt:
+        on_attempt(route.primary.provider, route.primary.model, False)
     try:
         async with asyncio.timeout(get_settings().completion_deadline_seconds):
             try:
@@ -62,6 +66,8 @@ async def execute_completion(
                 if route.fallback is None:
                     raise
                 fallback = registry.get_adapter(route.fallback.provider, route.fallback.model)
+                if on_attempt:
+                    on_attempt(route.fallback.provider, route.fallback.model, True)
                 return await _invoke(fallback, request)
     except TimeoutError as exc:
         raise ProviderTimeoutError("Completion request deadline exceeded") from exc

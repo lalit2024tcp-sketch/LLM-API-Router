@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import main
 from app.core.yaml_config import load_routing_config
 from app.db.database import get_db
-from app.db.models import Base
+from app.db.models import Base, RequestUsageLog
 from app.main import app
 from app.providers.base import (
     CompletionResult,
@@ -293,6 +293,102 @@ def _set_key_limit(client, key_id, limit):
 
     import anyio
     anyio.run(update)
+
+
+def _usage_rows(client):
+    async def read():
+        async with client._rate_test_session_factory() as session:
+            return list((await session.scalars(select(RequestUsageLog).order_by(RequestUsageLog.id))).all())
+
+    import anyio
+    return anyio.run(read)
+
+
+def test_success_persists_one_private_usage_record_and_request_id(provider_registry):
+    client, _adapters, credentials = provider_registry
+    prompt = "sensitive prompt content"
+    response = client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": prompt}]})
+    rows = _usage_rows(client)
+    assert response.status_code == 200
+    assert response.headers["x-request-id"] == rows[0].request_id
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.gateway_api_key_id == credentials["all"].id
+    assert (row.requested_alias, row.primary_provider, row.primary_model) == ("fast", "groq", "openai/gpt-oss-120b")
+    assert (row.selected_provider, row.selected_model) == ("groq", "openai/gpt-oss-120b")
+    assert row.status_code == 200 and row.outcome == "success" and row.latency_ms >= 0
+    assert (row.prompt_tokens, row.completion_tokens, row.total_tokens) == (3, 2, 5)
+    assert row.fallback_attempted is False and row.fallback_used is False
+    assert prompt not in repr(row) and "answer" not in repr(row)
+    assert credentials["all"].api_key not in repr(row)
+
+
+def test_missing_usage_is_stored_as_null(provider_registry):
+    client, adapters, _credentials = provider_registry
+    adapters[("groq", "openai/gpt-oss-120b")].result = CompletionResult("id", "upstream", "answer", "stop")
+    client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
+    row = _usage_rows(client)[0]
+    assert (row.prompt_tokens, row.completion_tokens, row.total_tokens) == (None, None, None)
+
+
+def test_fallback_usage_log_and_failure_usage_log(provider_registry):
+    client, adapters, _credentials = provider_registry
+    primary = adapters[("groq", "openai/gpt-oss-120b")]
+    fallback = adapters[("nvidia", "minimaxai/minimax-m3.1-flash")]
+    primary.error = ProviderUnavailableError("private diagnostic", 503)
+    response = client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
+    row = _usage_rows(client)[0]
+    assert response.status_code == 200 and row.fallback_attempted and row.fallback_used
+    assert row.selected_provider == "nvidia" and row.error_category is None
+    assert len(_usage_rows(client)) == 1
+
+
+def test_failed_fallback_logs_last_attempt_and_sanitized_category(provider_registry):
+    client, adapters, _credentials = provider_registry
+    adapters[("groq", "openai/gpt-oss-120b")].error = RateLimitError("secret primary diagnostic")
+    adapters[("nvidia", "minimaxai/minimax-m3.1-flash")].error = ProviderUnavailableError("secret fallback diagnostic", 503)
+    response = client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
+    row = _usage_rows(client)[0]
+    assert response.status_code == row.status_code == 502
+    assert row.fallback_attempted and not row.fallback_used
+    assert row.selected_provider == "nvidia" and row.error_category == "provider_unavailable"
+    assert "secret" not in repr(row)
+
+
+def test_unknown_and_forbidden_aliases_are_logged(provider_registry):
+    client, _adapters, credentials = provider_registry
+    payload = {"messages": [{"role": "user", "content": "Hi"}]}
+    unknown = client.post("/v1/chat/completions", json={**payload, "model": "missing"})
+    forbidden = client.post("/v1/chat/completions", json={**payload, "model": "reasoning"}, headers={"Authorization": f"Bearer {credentials['limited'].api_key}"})
+    rows = _usage_rows(client)
+    assert (unknown.status_code, forbidden.status_code) == (400, 403)
+    assert [row.error_category for row in rows] == ["unknown_alias", "unauthorized_alias"]
+
+
+def test_rate_limited_and_invalid_auth_logging(provider_registry):
+    client, _adapters, credentials = provider_registry
+    _set_key_limit(client, credentials["all"].id, 1)
+    payload = {"model": "fast", "messages": [{"role": "user", "content": "Hi"}]}
+    client.post("/v1/chat/completions", json=payload)
+    limited = client.post("/v1/chat/completions", json=payload)
+    assert limited.status_code == 429
+    assert _usage_rows(client)[-1].outcome == "rate_limited"
+    count = len(_usage_rows(client))
+    invalid = client.post("/v1/chat/completions", json=payload, headers={"Authorization": "Bearer malformed"})
+    assert invalid.status_code == 401
+    assert len(_usage_rows(client)) == count
+
+
+def test_usage_log_failure_does_not_change_success(provider_registry, monkeypatch):
+    client, adapters, _credentials = provider_registry
+
+    async def fail(_session, **_fields):
+        raise RuntimeError("private database diagnostic")
+
+    monkeypatch.setattr("app.api.completions.persist_usage_log", fail)
+    response = client.post("/v1/chat/completions", json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]})
+    assert response.status_code == 200
+    assert len(adapters[("groq", "openai/gpt-oss-120b")].calls) == 1
 
 
 def test_invalid_aliases_do_not_consume_quota(provider_registry):
