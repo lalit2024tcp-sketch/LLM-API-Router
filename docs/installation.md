@@ -28,14 +28,15 @@ Set-Location LLM-API-Router
 
 ## Create and activate a virtual environment
 
-Create a project-local `.venv` and activate it:
+First check the Python interpreter selected by the launcher. Verify the displayed version is Python 3.11 or newer, then create a project-local `.venv` and activate it:
 
 ```powershell
-py -3.11 -m venv .venv
+py -3 --version
+py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
-The virtual environment keeps this project's Python packages separate from other projects and the system Python installation. When active, PowerShell usually shows `(.venv)` in the prompt. If script activation is blocked by the current PowerShell policy, either use the temporary, current-process-only setting in [Troubleshooting](#troubleshooting), or run the environment's Python executable directly as shown below.
+The selected Python interpreter must be version 3.11 or newer. The virtual environment keeps this project's Python packages separate from other projects and the system Python installation. When active, PowerShell usually shows `(.venv)` in the prompt. If script activation is blocked by the current PowerShell policy, either use the temporary, current-process-only setting in [Troubleshooting](#troubleshooting), or run the environment's Python executable directly as shown below.
 
 ## Install dependencies
 
@@ -45,7 +46,7 @@ The project uses `requirements.txt` with pip; it does not require a separate dep
 python -m pip install -r requirements.txt
 ```
 
-If the environment is not activated, use `\.venv\Scripts\python.exe -m pip install -r requirements.txt` from the repository root.
+If the environment is not activated, use `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` from the repository root.
 
 ## Configure environment variables
 
@@ -130,8 +131,8 @@ The integration fixture replaces providers with deterministic fake adapters and 
 
 | Symptom | What to check |
 |---|---|
-| `py` or Python is not found | Install Python 3.11 or newer and enable the Python Launcher during installation. Close and reopen PowerShell, then check with `py -3.11 --version`. |
-| Virtual environment activation is blocked | In the current PowerShell window only, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`, then activate with `\.venv\Scripts\Activate.ps1`. Alternatively, avoid activation and call `\.venv\Scripts\python.exe` explicitly. |
+| `py` or Python is not found | Install Python 3.11 or newer and enable the Python Launcher during installation. Close and reopen PowerShell, then check with `py -3 --version`; the selected version must be 3.11 or newer. |
+| Virtual environment activation is blocked | In the current PowerShell window only, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`, then activate with `.\.venv\Scripts\Activate.ps1`. Alternatively, avoid activation and call `.\.venv\Scripts\python.exe` explicitly. |
 | Dependency installation fails | Confirm internet access and that the virtual environment was created with Python 3.11+. Run `python -m pip install -r requirements.txt` from the repository root while the environment is active. |
 | A provider or model is unavailable | Check the matching provider key in `.env`, verify that the alias's primary provider has a non-blank credential, and restart Uvicorn after changing credentials. To allow fallback after an eligible primary failure, also configure the fallback provider. Missing credentials cause the registry to skip the adapter. |
 | Gateway startup or database initialization fails | Run from the repository root so `.env`, YAML configuration, and the default relative SQLite file resolve as expected. Check that the directory is writable and that `DATABASE_URL` is valid. The default database file is `modelswitch.db`; the app creates its tables during startup. |
