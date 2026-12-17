@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from app.api.auth import require_gateway_api_key
+from app.core.yaml_config import ModelRoute
 from app.db.models import GatewayAPIKey
 from app.providers.base import (
     ProviderAuthenticationError,
@@ -33,11 +34,35 @@ router = APIRouter(prefix="/v1/chat", tags=["chat"])
 logger = logging.getLogger(__name__)
 
 
-def _error(status_code: int, message: str, error_type: str, code: str) -> JSONResponse:
+def _error(
+    status_code: int,
+    message: str,
+    error_type: str,
+    code: str,
+    *,
+    metadata: dict[str, object] | None = None,
+) -> JSONResponse:
+    error: dict[str, object] = {"message": message, "type": error_type, "code": code}
+    if metadata is not None:
+        error["metadata"] = metadata
     return JSONResponse(
         status_code=status_code,
-        content={"error": {"message": message, "type": error_type, "code": code}},
+        content={"error": error},
     )
+
+
+def _failure_metadata(
+    route: ModelRoute | None,
+    attempts: list[tuple[str, str, bool]],
+    category: str,
+) -> dict[str, object]:
+    return {
+        "fallback_attempted": any(attempt[2] for attempt in attempts),
+        "fallback_succeeded": False,
+        "primary_provider": route.primary.provider if route else None,
+        "primary_model_id": route.primary.model if route else None,
+        "failure_category": category,
+    }
 
 
 @router.post("/completions", response_model=ChatCompletionResponse)
@@ -111,15 +136,19 @@ async def create_chat_completion(
         logger.error("Provider configuration unavailable for model alias %s", request.model)
         return await finish(_error(500, "Provider configuration is unavailable", "server_error", "provider_configuration_error"), "gateway_error", "gateway_error")
     except RateLimitError:
-        return await finish(_error(429, "Provider rate limit exceeded", "rate_limit_error", "provider_rate_limited"), "upstream_error", "rate_limit")
+        metadata = _failure_metadata(route, attempts, "rate_limit")
+        return await finish(_error(429, "Provider rate limit exceeded", "rate_limit_error", "provider_rate_limited", metadata=metadata), "upstream_error", "rate_limit")
     except ProviderTimeoutError:
-        return await finish(_error(504, "Provider request timed out", "server_error", "provider_timeout"), "upstream_error", "provider_timeout")
+        metadata = _failure_metadata(route, attempts, "provider_timeout")
+        return await finish(_error(504, "Provider request timed out", "server_error", "provider_timeout", metadata=metadata), "upstream_error", "provider_timeout")
     except (ProviderAuthenticationError, ProviderRequestError, ProviderUnavailableError, ProviderConnectionError, ProviderResponseError, ProviderSDKError) as exc:
         category = "provider_unavailable" if isinstance(exc, ProviderUnavailableError) else "provider_connection_error" if isinstance(exc, ProviderConnectionError) else "provider_error"
-        return await finish(_error(502, "Upstream provider request failed", "server_error", "provider_error"), "upstream_error", category)
+        metadata = _failure_metadata(route, attempts, category)
+        return await finish(_error(502, "Upstream provider request failed", "server_error", "provider_error", metadata=metadata), "upstream_error", category)
     except Exception as exc:
         logger.error("Unexpected completion failure for alias %s (%s)", request.model, type(exc).__name__)
-        return await finish(_error(500, "Internal completion error", "server_error", "internal_error"), "gateway_error", "gateway_error")
+        metadata = _failure_metadata(route, attempts, "internal_error")
+        return await finish(_error(500, "Internal completion error", "server_error", "internal_error", metadata=metadata), "gateway_error", "gateway_error")
 
     usage = None
     if any(value is not None for value in (result.prompt_tokens, result.completion_tokens, result.total_tokens)):
@@ -144,5 +173,9 @@ async def create_chat_completion(
         provider=attempts[-1][0] if attempts else None,
         provider_model_id=result.model,
         latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+        fallback_attempted=any(attempt[2] for attempt in attempts),
+        fallback_succeeded=bool(attempts and attempts[-1][2]),
+        primary_provider=route.primary.provider if route else None,
+        primary_model_id=route.primary.model if route else None,
     )
     return await finish(JSONResponse(content=response.model_dump(mode="json"), headers=headers), "success", result=result)

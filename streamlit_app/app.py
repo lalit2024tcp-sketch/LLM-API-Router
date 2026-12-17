@@ -100,6 +100,50 @@ def _render_response_metadata(metadata: object) -> None:
         st.caption(" · ".join(details))
 
 
+def _fallback_metadata_for_state(metadata: object) -> dict[str, object] | None:
+    if metadata is None:
+        return None
+    return {
+        "attempted": metadata.attempted,
+        "succeeded": metadata.succeeded,
+        "primary_provider": metadata.primary_provider,
+        "primary_model_id": metadata.primary_model_id,
+        "failure_category": metadata.failure_category,
+    }
+
+
+def _render_fallback_success(fallback: object) -> None:
+    if not isinstance(fallback, dict):
+        return
+    if fallback.get("attempted") is not True or fallback.get("succeeded") is not True:
+        return
+
+    primary_provider = fallback.get("primary_provider")
+    primary_model_id = fallback.get("primary_model_id")
+    primary = ""
+    if isinstance(primary_provider, str) and isinstance(primary_model_id, str):
+        primary = f" after {primary_provider} / {primary_model_id} failed"
+    st.info(f"Fallback used{primary}. The fallback provider completed this response.")
+
+
+def _render_failure_fallback(fallback: object) -> None:
+    if not isinstance(fallback, dict):
+        return
+    attempted = fallback.get("attempted")
+    succeeded = fallback.get("succeeded")
+    if attempted is True and succeeded is False:
+        primary_provider = fallback.get("primary_provider")
+        primary_model_id = fallback.get("primary_model_id")
+        primary = "The primary attempt failed. "
+        if isinstance(primary_provider, str) and isinstance(primary_model_id, str):
+            primary = f"Primary {primary_provider} / {primary_model_id} failed. "
+        st.caption(f"{primary}The gateway attempted its fallback, but it also failed.")
+    elif attempted is True and succeeded is True:
+        st.caption("The gateway reports that fallback succeeded, but the completion still returned an error.")
+    elif attempted is False:
+        st.caption("The gateway confirms that no fallback was attempted.")
+
+
 if st.button("Clear conversation"):
     st.session_state["chat_messages"] = []
     st.session_state.pop("chat_error", None)
@@ -113,10 +157,14 @@ for chat_message in st.session_state["chat_messages"]:
         st.markdown(chat_message["content"])
         if chat_message["role"] == "assistant":
             _render_response_metadata(chat_message.get("metadata"))
+            _render_fallback_success(chat_message.get("fallback"))
 
 chat_error = st.session_state.get("chat_error")
 if chat_error:
-    with st.chat_message("assistant"):
+    if isinstance(chat_error, dict):
+        st.error(chat_error.get("message", "The request could not be completed."))
+        _render_failure_fallback(chat_error.get("fallback"))
+    else:
         st.error(chat_error)
 
 prompt = st.chat_input("Send a message")
@@ -137,15 +185,20 @@ if prompt is not None:
                     {"role": message["role"], "content": message["content"]}
                     for message in st.session_state["chat_messages"]
                 ]
-                gateway_response, error_message = send_chat_completion(
+                gateway_response, gateway_failure = send_chat_completion(
                     st.session_state["gateway_base_url"],
                     st.session_state.get("gateway_api_key", ""),
                     selected_alias,
                     conversation,
                 )
-            if error_message:
-                st.session_state["chat_error"] = error_message
-                st.error(error_message)
+            if gateway_failure:
+                fallback_state = _fallback_metadata_for_state(gateway_failure.fallback)
+                st.session_state["chat_error"] = {
+                    "message": gateway_failure.message,
+                    "fallback": fallback_state,
+                }
+                st.error(gateway_failure.message)
+                _render_failure_fallback(fallback_state)
             elif gateway_response is not None:
                 assistant_metadata = {
                     "alias": selected_alias,
@@ -160,7 +213,9 @@ if prompt is not None:
                     "role": "assistant",
                     "content": gateway_response.content,
                     "metadata": assistant_metadata,
+                    "fallback": _fallback_metadata_for_state(gateway_response.fallback),
                 }
                 st.session_state["chat_messages"].append(assistant_message)
                 st.markdown(gateway_response.content)
                 _render_response_metadata(assistant_metadata)
+                _render_fallback_success(assistant_message["fallback"])

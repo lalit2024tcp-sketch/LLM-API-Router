@@ -117,6 +117,10 @@ def test_completion_returns_openai_compatible_response(provider_registry) -> Non
     assert body["provider"] == "groq"
     assert body["provider_model_id"] == "upstream-model"
     assert isinstance(body["latency_ms"], int) and body["latency_ms"] >= 0
+    assert body["fallback_attempted"] is False
+    assert body["fallback_succeeded"] is False
+    assert body["primary_provider"] == "groq"
+    assert body["primary_model_id"] == "openai/gpt-oss-120b"
     assert body["choices"][0]["message"] == {"role": "assistant", "content": "answer"}
     assert body["choices"][0]["finish_reason"] == "stop"
     assert body["usage"] == {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
@@ -193,6 +197,10 @@ def test_eligible_provider_error_falls_back_once(provider_registry) -> None:
     assert body["model"] == "fast"
     assert body["provider"] == "nvidia"
     assert body["provider_model_id"] == "upstream-model"
+    assert body["fallback_attempted"] is True
+    assert body["fallback_succeeded"] is True
+    assert body["primary_provider"] == "groq"
+    assert body["primary_model_id"] == "openai/gpt-oss-120b"
     assert body["choices"][0]["message"] == {"role": "assistant", "content": "answer"}
     assert primary.calls and len(primary.calls) == len(fallback.calls) == 1
 
@@ -210,6 +218,11 @@ def test_noneligible_provider_error_does_not_fall_back(provider_registry) -> Non
 
     assert response.status_code == 502
     assert "invalid request" not in response.text
+    error_metadata = response.json()["error"]["metadata"]
+    assert error_metadata["fallback_attempted"] is False
+    assert error_metadata["fallback_succeeded"] is False
+    assert error_metadata["primary_provider"] == "groq"
+    assert error_metadata["failure_category"] == "provider_error"
     assert fallback.calls == []
 
 
@@ -227,6 +240,14 @@ def test_fallback_exhaustion_returns_sanitized_error(provider_registry) -> None:
 
     assert response.status_code == 502
     assert "secret diagnostic" not in response.text
+    error_metadata = response.json()["error"]["metadata"]
+    assert error_metadata == {
+        "fallback_attempted": True,
+        "fallback_succeeded": False,
+        "primary_provider": "groq",
+        "primary_model_id": "openai/gpt-oss-120b",
+        "failure_category": "provider_unavailable",
+    }
     assert len(primary.calls) == len(fallback.calls) == 1
 
 

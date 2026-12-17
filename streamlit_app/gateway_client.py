@@ -14,6 +14,15 @@ CHAT_COMPLETION_TIMEOUT_SECONDS = 160.0
 
 
 @dataclass(frozen=True)
+class GatewayFallbackMetadata:
+    attempted: bool | None
+    succeeded: bool | None
+    primary_provider: str | None
+    primary_model_id: str | None
+    failure_category: str | None = None
+
+
+@dataclass(frozen=True)
 class GatewayChatResponse:
     content: str
     provider: str | None
@@ -22,6 +31,23 @@ class GatewayChatResponse:
     prompt_tokens: int | None
     completion_tokens: int | None
     total_tokens: int | None
+    fallback: GatewayFallbackMetadata | None
+
+
+@dataclass(frozen=True)
+class GatewayChatFailure:
+    message: str
+    fallback: GatewayFallbackMetadata | None = None
+
+
+_SAFE_FAILURE_CATEGORIES = {
+    "rate_limit",
+    "provider_timeout",
+    "provider_unavailable",
+    "provider_connection_error",
+    "provider_error",
+    "internal_error",
+}
 
 
 def _optional_text(value: object) -> str | None:
@@ -32,6 +58,47 @@ def _optional_count(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
     return None
+
+
+def _fallback_metadata(value: object) -> GatewayFallbackMetadata | None:
+    if not isinstance(value, dict):
+        return None
+    attempted = value.get("fallback_attempted")
+    succeeded = value.get("fallback_succeeded")
+    if not isinstance(attempted, bool):
+        attempted = None
+    if not isinstance(succeeded, bool):
+        succeeded = None
+    primary_provider = _optional_text(value.get("primary_provider"))
+    primary_model_id = _optional_text(value.get("primary_model_id"))
+    category = value.get("failure_category")
+    if not isinstance(category, str) or category not in _SAFE_FAILURE_CATEGORIES:
+        category = None
+    if all(
+        item is None
+        for item in (attempted, succeeded, primary_provider, primary_model_id, category)
+    ):
+        return None
+    return GatewayFallbackMetadata(
+        attempted=attempted,
+        succeeded=succeeded,
+        primary_provider=primary_provider,
+        primary_model_id=primary_model_id,
+        failure_category=category,
+    )
+
+
+def _error_fallback_metadata(response: httpx.Response) -> GatewayFallbackMetadata | None:
+    try:
+        payload = response.json()
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return None
+    return _fallback_metadata(error.get("metadata"))
 
 
 def normalize_gateway_base_url(value: str) -> str:
@@ -113,15 +180,15 @@ def send_chat_completion(
     api_key: str,
     model_alias: str,
     messages: list[dict[str, str]],
-) -> tuple[GatewayChatResponse | None, str | None]:
+) -> tuple[GatewayChatResponse | None, GatewayChatFailure | None]:
     """Send a non-streaming conversation to the configured ModelSwitch gateway."""
     try:
         normalized_url = normalize_gateway_base_url(base_url)
     except ValueError as exc:
-        return None, str(exc)
+        return None, GatewayChatFailure(str(exc))
 
     if not api_key:
-        return None, "Enter a gateway API key in the sidebar to send a message."
+        return None, GatewayChatFailure("Enter a gateway API key in the sidebar to send a message.")
 
     try:
         response = httpx.post(
@@ -136,35 +203,42 @@ def send_chat_completion(
             follow_redirects=False,
         )
     except httpx.TimeoutException:
-        return None, "The request timed out while waiting for the gateway. Please try again."
+        return None, GatewayChatFailure("The request timed out while waiting for the gateway. Please try again.")
     except httpx.InvalidURL:
-        return None, "The gateway URL is malformed. Check the URL in the sidebar."
+        return None, GatewayChatFailure("The gateway URL is malformed. Check the URL in the sidebar.")
     except httpx.RequestError:
-        return None, "Could not connect to the gateway. Check that it is running and try again."
+        return None, GatewayChatFailure("Could not connect to the gateway. Check that it is running and try again.")
 
     if response.is_error:
         if response.status_code == 401:
-            return None, "The gateway rejected the API key. Check the key in the sidebar."
-        if response.status_code == 403:
-            return None, "This API key is not permitted to use the selected model."
-        if response.status_code == 429:
-            return None, "The gateway rate limit was reached. Please wait and try again."
-        if response.status_code in {502, 503, 504}:
-            return None, "The gateway could not complete the request right now. Please try again later."
-        return None, f"The gateway returned an unexpected HTTP status ({response.status_code})."
+            message = "The gateway rejected the API key. Check the key in the sidebar."
+        elif response.status_code == 403:
+            message = "This API key is not permitted to use the selected model."
+        elif response.status_code == 429:
+            message = "The gateway rate limit was reached. Please wait and try again."
+        elif response.status_code in {502, 503, 504}:
+            message = "The gateway could not complete the request right now. Please try again later."
+        elif response.status_code == 500:
+            message = "The gateway encountered an internal error. Please try again later."
+        else:
+            message = f"The gateway returned an unexpected HTTP status ({response.status_code})."
+        return None, GatewayChatFailure(message, _error_fallback_metadata(response))
     if response.status_code != 200:
-        return None, f"The gateway returned an unexpected HTTP status ({response.status_code})."
+        return None, GatewayChatFailure(
+            f"The gateway returned an unexpected HTTP status ({response.status_code}).",
+            _error_fallback_metadata(response),
+        )
 
     try:
         payload = response.json()
     except (ValueError, UnicodeDecodeError):
-        return None, "The gateway returned a response that was not valid JSON."
+        return None, GatewayChatFailure("The gateway returned a response that was not valid JSON.")
 
     if not isinstance(payload, dict):
-        return None, "The gateway returned an unexpected response. Please try again."
+        return None, GatewayChatFailure("The gateway returned an unexpected response. Please try again.")
     choices = payload.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        return None, "The gateway returned an unexpected response. Please try again."
+        return None, GatewayChatFailure("The gateway returned an unexpected response. Please try again.")
     message = choices[0].get("message")
     if (
         not isinstance(message, dict)
@@ -172,7 +246,7 @@ def send_chat_completion(
         or not isinstance(message.get("content"), str)
         or not message["content"].strip()
     ):
-        return None, "The gateway returned an unexpected response. Please try again."
+        return None, GatewayChatFailure("The gateway returned an unexpected response. Please try again.")
 
     usage = payload.get("usage")
     if not isinstance(usage, dict):
@@ -185,4 +259,5 @@ def send_chat_completion(
         prompt_tokens=_optional_count(usage.get("prompt_tokens")),
         completion_tokens=_optional_count(usage.get("completion_tokens")),
         total_tokens=_optional_count(usage.get("total_tokens")),
+        fallback=_fallback_metadata(payload),
     ), None

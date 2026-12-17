@@ -55,3 +55,7 @@ class ChatCompletionResponse(BaseModel):
     provider: str | None = None
     provider_model_id: str | None = None
     latency_ms: int | None = Field(default=None, ge=0)
+    fallback_attempted: bool | None = None
+    fallback_succeeded: bool | None = None
+    primary_provider: str | None = None
+    primary_model_id: str | None = None

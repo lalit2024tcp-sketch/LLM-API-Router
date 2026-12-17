@@ -54,6 +54,10 @@ def test_response_schema_accepts_unavailable_usage() -> None:
     assert response.provider is None
     assert response.provider_model_id is None
     assert response.latency_ms is None
+    assert response.fallback_attempted is None
+    assert response.fallback_succeeded is None
+    assert response.primary_provider is None
+    assert response.primary_model_id is None
 
 
 def test_response_schema_accepts_provider_metadata_and_nullable_token_counts() -> None:
@@ -78,6 +82,10 @@ def test_response_schema_accepts_provider_metadata_and_nullable_token_counts() -
             "provider": "gemini",
             "provider_model_id": "gemini-3.8-flash",
             "latency_ms": 1234,
+            "fallback_attempted": True,
+            "fallback_succeeded": True,
+            "primary_provider": "gemini",
+            "primary_model_id": "gemini-3.8-flash",
         }
     )
 
@@ -85,6 +93,10 @@ def test_response_schema_accepts_provider_metadata_and_nullable_token_counts() -
     assert response.provider == "gemini"
     assert response.provider_model_id == "gemini-3.8-flash"
     assert response.latency_ms == 1234
+    assert response.fallback_attempted is True
+    assert response.fallback_succeeded is True
+    assert response.primary_provider == "gemini"
+    assert response.primary_model_id == "gemini-3.8-flash"
     assert response.usage is not None
     assert response.usage.prompt_tokens == 7
     assert response.usage.completion_tokens is None
