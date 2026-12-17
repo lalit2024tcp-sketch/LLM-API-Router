@@ -114,6 +114,9 @@ def test_completion_returns_openai_compatible_response(provider_registry) -> Non
     body = response.json()
     assert body["object"] == "chat.completion"
     assert body["model"] == "fast"
+    assert body["provider"] == "groq"
+    assert body["provider_model_id"] == "upstream-model"
+    assert isinstance(body["latency_ms"], int) and body["latency_ms"] >= 0
     assert body["choices"][0]["message"] == {"role": "assistant", "content": "answer"}
     assert body["choices"][0]["finish_reason"] == "stop"
     assert body["usage"] == {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
@@ -188,6 +191,8 @@ def test_eligible_provider_error_falls_back_once(provider_registry) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["model"] == "fast"
+    assert body["provider"] == "nvidia"
+    assert body["provider_model_id"] == "upstream-model"
     assert body["choices"][0]["message"] == {"role": "assistant", "content": "answer"}
     assert primary.calls and len(primary.calls) == len(fallback.calls) == 1
 
@@ -252,8 +257,11 @@ def test_nullable_usage_is_preserved(provider_registry) -> None:
     )
 
     assert response.status_code == 200
-    assert response.json()["choices"][0]["finish_reason"] is None
-    assert response.json()["usage"] is None
+    body = response.json()
+    assert body["choices"][0]["finish_reason"] is None
+    assert body["usage"] is None
+    assert body["provider"] == "groq"
+    assert body["provider_model_id"] == "upstream-model"
 
 
 def test_rate_limited_request_has_headers_and_skips_providers(provider_registry, monkeypatch):

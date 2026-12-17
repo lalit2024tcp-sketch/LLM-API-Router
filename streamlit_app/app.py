@@ -71,6 +71,35 @@ st.write(
 )
 
 st.subheader("Chat")
+
+
+def _render_response_metadata(metadata: object) -> None:
+    if not isinstance(metadata, dict):
+        return
+
+    details = []
+    alias = metadata.get("alias")
+    alias_label = MODEL_ALIAS_LABELS.get(alias) if isinstance(alias, str) else None
+    if alias_label:
+        details.append(f"Alias: {alias_label}")
+    for key, label in (("provider", "Provider"), ("provider_model_id", "Provider model")):
+        value = metadata.get(key)
+        if isinstance(value, str) and value:
+            details.append(f"{label}: {value}")
+    for key, label in (
+        ("latency_ms", "Gateway latency"),
+        ("prompt_tokens", "Input tokens"),
+        ("completion_tokens", "Output tokens"),
+        ("total_tokens", "Total tokens"),
+    ):
+        value = metadata.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            suffix = " ms" if key == "latency_ms" else ""
+            details.append(f"{label}: {value:,}{suffix}")
+    if details:
+        st.caption(" · ".join(details))
+
+
 if st.button("Clear conversation"):
     st.session_state["chat_messages"] = []
     st.session_state.pop("chat_error", None)
@@ -82,6 +111,8 @@ if "chat_messages" not in st.session_state:
 for chat_message in st.session_state["chat_messages"]:
     with st.chat_message(chat_message["role"]):
         st.markdown(chat_message["content"])
+        if chat_message["role"] == "assistant":
+            _render_response_metadata(chat_message.get("metadata"))
 
 chat_error = st.session_state.get("chat_error")
 if chat_error:
@@ -96,21 +127,40 @@ if prompt is not None:
         st.session_state.pop("chat_error", None)
         user_message = {"role": "user", "content": prompt}
         st.session_state["chat_messages"].append(user_message)
+        selected_alias = st.session_state["selected_model_alias"]
         with st.chat_message("user"):
             st.markdown(prompt)
 
         with st.chat_message("assistant"):
             with st.spinner("Waiting for ModelSwitch..."):
-                assistant_content, error_message = send_chat_completion(
+                conversation = [
+                    {"role": message["role"], "content": message["content"]}
+                    for message in st.session_state["chat_messages"]
+                ]
+                gateway_response, error_message = send_chat_completion(
                     st.session_state["gateway_base_url"],
                     st.session_state.get("gateway_api_key", ""),
-                    st.session_state["selected_model_alias"],
-                    st.session_state["chat_messages"],
+                    selected_alias,
+                    conversation,
                 )
             if error_message:
                 st.session_state["chat_error"] = error_message
                 st.error(error_message)
-            elif assistant_content is not None:
-                assistant_message = {"role": "assistant", "content": assistant_content}
+            elif gateway_response is not None:
+                assistant_metadata = {
+                    "alias": selected_alias,
+                    "provider": gateway_response.provider,
+                    "provider_model_id": gateway_response.provider_model_id,
+                    "latency_ms": gateway_response.latency_ms,
+                    "prompt_tokens": gateway_response.prompt_tokens,
+                    "completion_tokens": gateway_response.completion_tokens,
+                    "total_tokens": gateway_response.total_tokens,
+                }
+                assistant_message = {
+                    "role": "assistant",
+                    "content": gateway_response.content,
+                    "metadata": assistant_metadata,
+                }
                 st.session_state["chat_messages"].append(assistant_message)
-                st.markdown(assistant_content)
+                st.markdown(gateway_response.content)
+                _render_response_metadata(assistant_metadata)

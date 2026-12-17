@@ -1,5 +1,6 @@
 """HTTP helpers for connecting the Streamlit UI to the ModelSwitch gateway."""
 
+from dataclasses import dataclass
 import ipaddress
 import re
 from urllib.parse import urlsplit
@@ -10,6 +11,27 @@ import httpx
 HEALTH_RESPONSE = {"status": "healthy", "service": "ModelSwitch"}
 HEALTH_TIMEOUT_SECONDS = 5.0
 CHAT_COMPLETION_TIMEOUT_SECONDS = 160.0
+
+
+@dataclass(frozen=True)
+class GatewayChatResponse:
+    content: str
+    provider: str | None
+    provider_model_id: str | None
+    latency_ms: int | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    total_tokens: int | None
+
+
+def _optional_text(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _optional_count(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
 
 
 def normalize_gateway_base_url(value: str) -> str:
@@ -91,7 +113,7 @@ def send_chat_completion(
     api_key: str,
     model_alias: str,
     messages: list[dict[str, str]],
-) -> tuple[str | None, str | None]:
+) -> tuple[GatewayChatResponse | None, str | None]:
     """Send a non-streaming conversation to the configured ModelSwitch gateway."""
     try:
         normalized_url = normalize_gateway_base_url(base_url)
@@ -152,4 +174,15 @@ def send_chat_completion(
     ):
         return None, "The gateway returned an unexpected response. Please try again."
 
-    return message["content"], None
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
+    return GatewayChatResponse(
+        content=message["content"],
+        provider=_optional_text(payload.get("provider")),
+        provider_model_id=_optional_text(payload.get("provider_model_id")),
+        latency_ms=_optional_count(payload.get("latency_ms")),
+        prompt_tokens=_optional_count(usage.get("prompt_tokens")),
+        completion_tokens=_optional_count(usage.get("completion_tokens")),
+        total_tokens=_optional_count(usage.get("total_tokens")),
+    ), None

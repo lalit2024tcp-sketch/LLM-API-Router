@@ -141,5 +141,8 @@ async def create_chat_completion(
             )
         ],
         usage=usage,
+        provider=attempts[-1][0] if attempts else None,
+        provider_model_id=result.model,
+        latency_ms=max(0, int((time.monotonic() - started) * 1000)),
     )
     return await finish(JSONResponse(content=response.model_dump(mode="json"), headers=headers), "success", result=result)

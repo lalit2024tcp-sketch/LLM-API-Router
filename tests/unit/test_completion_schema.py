@@ -34,5 +34,58 @@ def test_invalid_parameters_rejected(overrides) -> None:
 
 
 def test_response_schema_accepts_unavailable_usage() -> None:
-    response = ChatCompletionResponse.model_validate({"id":"x","object":"chat.completion","created":1,"model":"alias","choices":[{"index":0,"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}],"usage":None})
+    response = ChatCompletionResponse.model_validate(
+        {
+            "id": "x",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "alias",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "Hi"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": None,
+        }
+    )
     assert response.usage is None
+    assert response.provider is None
+    assert response.provider_model_id is None
+    assert response.latency_ms is None
+
+
+def test_response_schema_accepts_provider_metadata_and_nullable_token_counts() -> None:
+    response = ChatCompletionResponse.model_validate(
+        {
+            "id": "x",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "balanced",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "Hi"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 7,
+                "completion_tokens": None,
+                "total_tokens": None,
+            },
+            "provider": "gemini",
+            "provider_model_id": "gemini-3.8-flash",
+            "latency_ms": 1234,
+        }
+    )
+
+    assert response.model == "balanced"
+    assert response.provider == "gemini"
+    assert response.provider_model_id == "gemini-3.8-flash"
+    assert response.latency_ms == 1234
+    assert response.usage is not None
+    assert response.usage.prompt_tokens == 7
+    assert response.usage.completion_tokens is None
+    assert response.usage.total_tokens is None

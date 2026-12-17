@@ -52,3 +52,6 @@ class ChatCompletionResponse(BaseModel):
     model: str
     choices: list[ChatCompletionChoice]
     usage: CompletionUsage | None
+    provider: str | None = None
+    provider_model_id: str | None = None
+    latency_ms: int | None = Field(default=None, ge=0)
