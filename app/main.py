@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI
 from app.api.completions import router as completions_router
 from app.api.admin import router as admin_router
+from app.api.models import router as models_router
 
 from app.core.config import get_settings
 from app.db.database import close_db, init_db
@@ -37,6 +38,7 @@ settings = get_settings()
 app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
 app.include_router(completions_router)
 app.include_router(admin_router)
+app.include_router(models_router)
 
 
 @app.get("/health")

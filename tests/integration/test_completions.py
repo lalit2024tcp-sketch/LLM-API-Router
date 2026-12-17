@@ -96,6 +96,104 @@ def test_health() -> None:
     assert response.status_code == 200
 
 
+def test_models_endpoint_lists_configured_authorized_aliases_without_secrets(provider_registry):
+    client, _adapters, credentials = provider_registry
+    configured_aliases = list(load_routing_config().models)
+
+    response = client.get("/v1/models")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["object"] == "list"
+    assert [item["id"] for item in body["data"]] == configured_aliases
+    assert all(
+        item == {
+            "id": alias,
+            "object": "model",
+            "created": 0,
+            "owned_by": "ModelSwitch",
+        }
+        for item, alias in zip(body["data"], configured_aliases)
+    )
+    assert all(
+        secret not in response.text
+        for secret in (
+            credentials["all"].api_key,
+            credentials["limited"].api_key,
+            "openai/gpt-oss-120b",
+            "gemini-3.8-flash",
+            "qwen/qwen4-35b-a3b",
+            "minimaxai/minimax-m3.1-flash",
+        )
+    )
+
+
+def test_models_endpoint_filters_aliases_to_key_permissions(provider_registry):
+    client, _adapters, credentials = provider_registry
+
+    response = client.get(
+        "/v1/models",
+        headers={"Authorization": f"Bearer {credentials['limited'].api_key}"},
+    )
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["data"]] == ["fast"]
+
+
+def test_models_endpoint_does_not_consume_completion_quota(provider_registry):
+    client, _adapters, credentials = provider_registry
+
+    response = client.get("/v1/models")
+
+    async def read_quota():
+        async with client._rate_test_session_factory() as session:
+            return await session.get(APIKeyRateLimit, credentials["all"].id)
+
+    assert response.status_code == 200
+    assert client.portal.call(read_quota) is None
+
+
+def test_models_endpoint_rejects_missing_and_invalid_credentials(provider_registry):
+    client, _adapters, _credentials = provider_registry
+    valid_authorization = client.headers.pop("Authorization")
+    try:
+        missing = client.get("/v1/models")
+    finally:
+        client.headers["Authorization"] = valid_authorization
+    invalid = client.get(
+        "/v1/models",
+        headers={"Authorization": "Bearer malformed"},
+    )
+
+    assert missing.status_code == invalid.status_code == 401
+    assert missing.json()["detail"] == invalid.json()["detail"] == "Invalid or missing API credentials"
+
+
+@pytest.mark.parametrize("state", ["inactive", "revoked"])
+def test_models_endpoint_rejects_inactive_or_revoked_credentials(provider_registry, state):
+    from datetime import datetime, timezone
+
+    client, _adapters, credentials = provider_registry
+    key = credentials["all"]
+
+    async def set_key_state(active, revoked_at):
+        async with client._rate_test_session_factory() as session:
+            record = await session.get(GatewayAPIKey, key.id)
+            record.is_active = active
+            record.revoked_at = revoked_at
+            await session.commit()
+
+    if state == "inactive":
+        client.portal.call(set_key_state, False, None)
+    else:
+        client.portal.call(set_key_state, True, datetime.now(timezone.utc))
+
+    response = client.get("/v1/models")
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid or missing API credentials"
+
+
 def test_completion_returns_openai_compatible_response(provider_registry) -> None:
     client, adapters, _credentials = provider_registry
     response = client.post(
