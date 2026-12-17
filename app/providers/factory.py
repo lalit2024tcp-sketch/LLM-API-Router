@@ -65,12 +65,21 @@ class ProviderRegistry:
                 self.adapters[(name, model_id)] = OpenAICompatibleAdapter(connection, client=self._nvidia_client)
 
     async def close(self) -> None:
+        cleanup_errors: list[Exception] = []
         for adapter in self.adapters.values():
-            await adapter.aclose()
+            try:
+                await adapter.aclose()
+            except Exception as exc:
+                cleanup_errors.append(exc)
         if self._nvidia_client is not None:
-            await self._nvidia_client.aclose()
+            try:
+                await self._nvidia_client.aclose()
+            except Exception as exc:
+                cleanup_errors.append(exc)
         self.adapters.clear()
         self._nvidia_client = None
+        if cleanup_errors:
+            raise ExceptionGroup("Provider cleanup failed", cleanup_errors)
 
     def get_adapter(self, provider: str, model_id: str) -> CompletionProvider:
         adapter = self.adapters.get((provider, model_id))

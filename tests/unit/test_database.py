@@ -76,6 +76,9 @@ async def test_init_db_surfaces_connection_failure(monkeypatch) -> None:
         def connect(self):
             return FailingConnection()
 
+        def begin(self):
+            return FailingConnection()
+
     monkeypatch.setattr(database, "engine", FailingEngine())
     with pytest.raises(RuntimeError, match="database unavailable"):
         await database.init_db()

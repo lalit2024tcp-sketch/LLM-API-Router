@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.providers.factory import ProviderRegistry, connection_config, create_adapter
@@ -34,6 +37,62 @@ async def test_registry_opens_and_closes_without_credentials(monkeypatch):
     await registry.open()
     assert registry.adapters == {}
     await registry.close()
+
+
+@pytest.mark.asyncio
+async def test_registry_close_attempts_every_resource_after_adapter_failure():
+    class Adapter:
+        def __init__(self, error=None):
+            self.error = error
+            self.closed = False
+
+        async def aclose(self):
+            self.closed = True
+            if self.error:
+                raise self.error
+
+    first = Adapter(RuntimeError("first adapter cleanup failed"))
+    second = Adapter()
+    shared_client = SimpleNamespace(aclose=AsyncMock())
+    registry = ProviderRegistry()
+    registry.adapters = {("first", "model"): first, ("second", "model"): second}
+    registry._nvidia_client = shared_client
+
+    with pytest.raises(ExceptionGroup, match="Provider cleanup failed") as exc:
+        await registry.close()
+
+    assert first.closed and second.closed
+    shared_client.aclose.assert_awaited_once_with()
+    assert isinstance(exc.value.exceptions[0], RuntimeError)
+    assert str(exc.value.exceptions[0]) == "first adapter cleanup failed"
+    assert registry.adapters == {}
+    assert registry._nvidia_client is None
+
+
+@pytest.mark.asyncio
+async def test_registry_close_closes_all_resources_when_cleanup_succeeds():
+    first_close = AsyncMock()
+    second_close = AsyncMock()
+    shared_close = AsyncMock()
+
+    class Adapter:
+        def __init__(self, close):
+            self.aclose = close
+
+    registry = ProviderRegistry()
+    registry.adapters = {
+        ("first", "model"): Adapter(first_close),
+        ("second", "model"): Adapter(second_close),
+    }
+    registry._nvidia_client = SimpleNamespace(aclose=shared_close)
+
+    await registry.close()
+
+    first_close.assert_awaited_once_with()
+    second_close.assert_awaited_once_with()
+    shared_close.assert_awaited_once_with()
+    assert registry.adapters == {}
+    assert registry._nvidia_client is None
 
 
 def test_provider_config_resolves_each_environment_name(monkeypatch):

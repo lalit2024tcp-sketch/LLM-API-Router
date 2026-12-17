@@ -19,8 +19,17 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         app.state.providers = providers
         yield
     finally:
-        await providers.close()
-        await close_db()
+        cleanup_errors: list[Exception] = []
+        try:
+            await providers.close()
+        except Exception as exc:
+            cleanup_errors.append(exc)
+        try:
+            await close_db()
+        except Exception as exc:
+            cleanup_errors.append(exc)
+        if cleanup_errors:
+            raise ExceptionGroup("Application shutdown cleanup failed", cleanup_errors)
 
 
 settings = get_settings()

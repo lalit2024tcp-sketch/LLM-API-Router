@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import get_settings
+from app.db import models
 
 
 engine: AsyncEngine = create_async_engine(
@@ -28,8 +29,9 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 
 
 async def init_db() -> None:
-    async with engine.connect() as connection:
+    async with engine.begin() as connection:
         await connection.execute(text("SELECT 1"))
+        await connection.run_sync(models.Base.metadata.create_all)
 
 
 async def close_db() -> None:

@@ -1,6 +1,11 @@
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app import main
+from app.core.yaml_config import load_routing_config
+from app.db.database import get_db
+from app.db.models import Base
 from app.main import app
 from app.providers.base import (
     CompletionResult,
@@ -9,6 +14,7 @@ from app.providers.base import (
     RateLimitError,
 )
 from app.providers.factory import ProviderRegistry
+from app.services.api_keys import provision_gateway_api_key
 
 
 class FakeProvider:
@@ -29,6 +35,9 @@ class FakeProvider:
 
 @pytest.fixture
 def provider_registry(monkeypatch):
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    credentials = {}
     adapters = {
         ("groq", "openai/gpt-oss-120b"): FakeProvider(),
         ("nvidia", "minimaxai/minimax-m3.1-flash"): FakeProvider(),
@@ -36,16 +45,45 @@ def provider_registry(monkeypatch):
         ("nvidia", "qwen/qwen4-35b-a3b"): FakeProvider(),
     }
 
+    async def init_test_database():
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+    async def close_test_database():
+        await engine.dispose()
+
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
     async def open_registry(registry):
         registry.adapters = adapters
+        async with session_factory() as session:
+            credentials["all"] = await provision_gateway_api_key(
+                session,
+                name="integration all aliases",
+                permitted_model_aliases=list(load_routing_config().models),
+            )
+            credentials["limited"] = await provision_gateway_api_key(
+                session,
+                name="integration fast only",
+                permitted_model_aliases=["fast"],
+            )
 
     async def close_registry(registry):
         registry.adapters.clear()
 
     monkeypatch.setattr(ProviderRegistry, "open", open_registry)
     monkeypatch.setattr(ProviderRegistry, "close", close_registry)
-    with TestClient(app) as client:
-        yield client, adapters
+    monkeypatch.setattr(main, "init_db", init_test_database)
+    monkeypatch.setattr(main, "close_db", close_test_database)
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as client:
+            client.headers["Authorization"] = f"Bearer {credentials['all'].api_key}"
+            yield client, adapters, credentials
+    finally:
+        app.dependency_overrides.pop(get_db, None)
 
 
 def test_health() -> None:
@@ -55,7 +93,7 @@ def test_health() -> None:
 
 
 def test_completion_returns_openai_compatible_response(provider_registry) -> None:
-    client, adapters = provider_registry
+    client, adapters, _credentials = provider_registry
     response = client.post(
         "/v1/chat/completions",
         json={
@@ -79,7 +117,7 @@ def test_completion_returns_openai_compatible_response(provider_registry) -> Non
 
 
 def test_unknown_alias_returns_structured_400(provider_registry) -> None:
-    client, _ = provider_registry
+    client, _, _credentials = provider_registry
     response = client.post(
         "/v1/chat/completions",
         json={"model": "unknown", "messages": [{"role": "user", "content": "Hi"}]},
@@ -89,7 +127,7 @@ def test_unknown_alias_returns_structured_400(provider_registry) -> None:
 
 
 def test_invalid_request_is_rejected_by_schema(provider_registry) -> None:
-    client, _ = provider_registry
+    client, _, _credentials = provider_registry
     response = client.post(
         "/v1/chat/completions",
         json={"model": "fast", "messages": [], "stream": False},
@@ -97,8 +135,41 @@ def test_invalid_request_is_rejected_by_schema(provider_registry) -> None:
     assert response.status_code == 422
 
 
+def test_missing_and_malformed_gateway_credentials_do_not_reach_providers(provider_registry) -> None:
+    client, adapters, _credentials = provider_registry
+    valid_authorization = client.headers.pop("Authorization")
+    try:
+        missing = client.post(
+            "/v1/chat/completions",
+            json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]},
+        )
+    finally:
+        client.headers["Authorization"] = valid_authorization
+    malformed = client.post(
+        "/v1/chat/completions",
+        json={"model": "fast", "messages": [{"role": "user", "content": "Hi"}]},
+        headers={"Authorization": "Basic not-a-bearer-token"},
+    )
+
+    assert missing.status_code == malformed.status_code == 401
+    assert all(provider.calls == [] for provider in adapters.values())
+
+
+def test_authenticated_key_without_alias_permission_is_denied_before_provider_calls(provider_registry) -> None:
+    client, adapters, credentials = provider_registry
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "reasoning", "messages": [{"role": "user", "content": "Hi"}]},
+        headers={"Authorization": f"Bearer {credentials['limited'].api_key}"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "model_forbidden"
+    assert all(provider.calls == [] for provider in adapters.values())
+
+
 def test_eligible_provider_error_falls_back_once(provider_registry) -> None:
-    client, adapters = provider_registry
+    client, adapters, _credentials = provider_registry
     primary = adapters[("groq", "openai/gpt-oss-120b")]
     fallback = adapters[("nvidia", "minimaxai/minimax-m3.1-flash")]
     primary.error = ProviderUnavailableError("unavailable", 503)
@@ -116,7 +187,7 @@ def test_eligible_provider_error_falls_back_once(provider_registry) -> None:
 
 
 def test_noneligible_provider_error_does_not_fall_back(provider_registry) -> None:
-    client, adapters = provider_registry
+    client, adapters, _credentials = provider_registry
     primary = adapters[("groq", "openai/gpt-oss-120b")]
     fallback = adapters[("nvidia", "minimaxai/minimax-m3.1-flash")]
     primary.error = ProviderRequestError("invalid request", 400)
@@ -132,7 +203,7 @@ def test_noneligible_provider_error_does_not_fall_back(provider_registry) -> Non
 
 
 def test_fallback_exhaustion_returns_sanitized_error(provider_registry) -> None:
-    client, adapters = provider_registry
+    client, adapters, _credentials = provider_registry
     primary = adapters[("groq", "openai/gpt-oss-120b")]
     fallback = adapters[("nvidia", "minimaxai/minimax-m3.1-flash")]
     primary.error = RateLimitError("primary secret diagnostic")
@@ -149,7 +220,7 @@ def test_fallback_exhaustion_returns_sanitized_error(provider_registry) -> None:
 
 
 def test_empty_assistant_content_is_not_returned_as_success(provider_registry) -> None:
-    client, adapters = provider_registry
+    client, adapters, _credentials = provider_registry
     adapters[("groq", "openai/gpt-oss-120b")].result = CompletionResult(
         "completion-id", "upstream-model", "  ", "stop"
     )
@@ -164,7 +235,7 @@ def test_empty_assistant_content_is_not_returned_as_success(provider_registry) -
 
 
 def test_nullable_usage_is_preserved(provider_registry) -> None:
-    client, adapters = provider_registry
+    client, adapters, _credentials = provider_registry
     adapters[("groq", "openai/gpt-oss-120b")].result = CompletionResult(
         "completion-id", "upstream-model", "answer", None
     )

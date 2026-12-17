@@ -75,6 +75,7 @@ async def test_groq_success_normalization_and_forwarding():
     adapter = GroqAdapter("secret", response.model, client=client)
     result = await adapter.complete([{"role":"user","content":"hi"}], temperature=0.4, max_tokens=12)
     assert result.content == "ok" and result.total_tokens == 3
+    assert result.completion_id == "id"
     assert client.args["temperature"] == 0.4 and client.args["max_tokens"] == 12
     await adapter.aclose()
     assert not client.closed
@@ -106,6 +107,43 @@ async def test_groq_empty_content_fails_without_exposing_reasoning():
     assert "completion_tokens=30" in str(exc.value)
     assert "reasoning_content_present=True" in str(exc.value)
     assert hidden_reasoning not in str(exc.value)
+
+
+_MISSING_RESPONSE_ID = object()
+
+
+@pytest.mark.parametrize(
+    "response_id",
+    [_MISSING_RESPONSE_ID, "", " \t ", 123],
+    ids=["missing", "empty", "whitespace", "non-string"],
+)
+@pytest.mark.asyncio
+async def test_groq_rejects_missing_or_invalid_response_id(response_id):
+    response_fields = {
+        "model": "openai/gpt-oss-120b",
+        "choices": [
+            SimpleNamespace(message=SimpleNamespace(content="ok"), finish_reason="stop")
+        ],
+        "usage": None,
+    }
+    if response_id is not _MISSING_RESPONSE_ID:
+        response_fields["id"] = response_id
+    response = SimpleNamespace(**response_fields)
+
+    class Client:
+        def __init__(self):
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+        async def create(self, **_kwargs):
+            return response
+
+        async def close(self):
+            pass
+
+    adapter = GroqAdapter("secret", "openai/gpt-oss-120b", client=Client())
+    with pytest.raises(ProviderResponseError, match="invalid ID") as exc:
+        await adapter.complete([{"role": "user", "content": "hi"}])
+    assert "secret" not in str(exc.value)
 
 
 class FakeGoogleAPIError(Exception):
