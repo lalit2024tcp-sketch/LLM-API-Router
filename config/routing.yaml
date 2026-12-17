@@ -1,22 +1,25 @@
 models:
+  # Groq is the fast primary; NVIDIA provides a distinct provider for fallback.
   fast:
     primary:
       provider: groq
-      model: "REPLACE_WITH_VALID_GROQ_MODEL_ID"
+      model: "openai/gpt-oss-120b"
     fallback:
-      provider: huggingface
-      model: "REPLACE_WITH_VALID_HF_MODEL_ID"
+      provider: nvidia
+      model: "minimaxai/minimax-m3.1-flash"
+  # Gemini is the balanced primary; Qwen on NVIDIA is the cross-provider fallback.
   balanced:
     primary:
       provider: gemini
-      model: "REPLACE_WITH_VALID_GEMINI_MODEL_ID"
+      model: "gemini-3.8-flash"
     fallback:
-      provider: mistral
-      model: "REPLACE_WITH_VALID_MISTRAL_MODEL_ID"
+      provider: nvidia
+      model: "qwen/qwen4-35b-a3b"
+  # NVIDIA Qwen is the reasoning primary; Groq GPT-OSS is the alternate provider.
   reasoning:
     primary:
-      provider: huggingface
-      model: "REPLACE_WITH_VALID_HF_MODEL_ID"
+      provider: nvidia
+      model: "qwen/qwen4-35b-a3b"
     fallback:
-      provider: gemini
-      model: "REPLACE_WITH_VALID_GEMINI_MODEL_ID"
+      provider: groq
+      model: "openai/gpt-oss-120b"

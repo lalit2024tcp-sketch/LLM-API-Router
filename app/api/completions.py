@@ -1,19 +1,82 @@
-"""Chat completion endpoint foundation; generation is not implemented yet."""
+"""OpenAI-compatible chat completion API backed by configured model routes."""
 
-from fastapi import APIRouter, HTTPException, status
+import logging
+import time
 
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+from app.providers.base import (
+    ProviderAuthenticationError,
+    ProviderConfigurationError,
+    ProviderConnectionError,
+    ProviderRequestError,
+    ProviderResponseError,
+    ProviderSDKError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
+    RateLimitError,
+)
 from app.schemas.completion import ChatCompletionRequest, ChatCompletionResponse
+from app.schemas.completion import ChatCompletionChoice, ChatCompletionChoiceMessage, CompletionUsage
+from app.services.completions import UnknownModelAliasError, execute_completion
 
 router = APIRouter(prefix="/v1/chat", tags=["chat"])
+logger = logging.getLogger(__name__)
+
+
+def _error(status_code: int, message: str, error_type: str, code: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": {"message": message, "type": error_type, "code": code}},
+    )
 
 
 @router.post("/completions", response_model=ChatCompletionResponse)
 async def create_chat_completion(
     request: ChatCompletionRequest,
+    http_request: Request,
 ) -> ChatCompletionResponse:
-    """Return 501 until provider execution is implemented; never fabricate output."""
-    del request
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Chat completion provider execution is not implemented.",
+    """Execute the primary route and at most one eligible configured fallback."""
+    registry = getattr(http_request.app.state, "providers", None)
+    if registry is None:
+        logger.error("Provider registry unavailable for model alias %s", request.model)
+        return _error(500, "Provider service is not initialized", "server_error", "provider_unavailable")
+    try:
+        result = await execute_completion(request, registry)
+    except UnknownModelAliasError:
+        return _error(400, "Unknown model alias", "invalid_request_error", "model_not_found")
+    except ProviderConfigurationError:
+        logger.error("Provider configuration unavailable for model alias %s", request.model)
+        return _error(500, "Provider configuration is unavailable", "server_error", "provider_configuration_error")
+    except RateLimitError:
+        return _error(429, "Provider rate limit exceeded", "rate_limit_error", "provider_rate_limited")
+    except ProviderTimeoutError:
+        return _error(504, "Provider request timed out", "server_error", "provider_timeout")
+    except (ProviderAuthenticationError, ProviderRequestError, ProviderUnavailableError, ProviderConnectionError, ProviderResponseError, ProviderSDKError):
+        return _error(502, "Upstream provider request failed", "server_error", "provider_error")
+    except Exception as exc:
+        logger.error("Unexpected completion failure for alias %s (%s)", request.model, type(exc).__name__)
+        return _error(500, "Internal completion error", "server_error", "internal_error")
+
+    usage = None
+    if any(value is not None for value in (result.prompt_tokens, result.completion_tokens, result.total_tokens)):
+        usage = CompletionUsage(
+            prompt_tokens=result.prompt_tokens,
+            completion_tokens=result.completion_tokens,
+            total_tokens=result.total_tokens,
+        )
+    return ChatCompletionResponse(
+        id=result.completion_id,
+        object="chat.completion",
+        created=int(time.time()),
+        model=request.model,
+        choices=[
+            ChatCompletionChoice(
+                index=0,
+                message=ChatCompletionChoiceMessage(role="assistant", content=result.content),
+                finish_reason=result.finish_reason,
+            )
+        ],
+        usage=usage,
     )

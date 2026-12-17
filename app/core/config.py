@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./modelswitch.db"
     admin_api_key: str | None = None
     request_timeout_seconds: float = Field(default=30.0, gt=0)
+    gemini_timeout_seconds: float = Field(default=120.0, gt=0)
+    completion_deadline_seconds: float = Field(default=150.0, gt=0)
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -14,6 +14,7 @@ def isolate_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         "DATABASE_URL",
         "ADMIN_API_KEY",
         "REQUEST_TIMEOUT_SECONDS",
+        "GEMINI_TIMEOUT_SECONDS",
     ):
         monkeypatch.delenv(name, raising=False)
     yield
@@ -49,6 +50,15 @@ def test_non_positive_timeout_is_rejected(timeout: int) -> None:
 
 def test_positive_timeout_is_accepted() -> None:
     assert Settings(request_timeout_seconds=0.5).request_timeout_seconds == 0.5
+
+
+def test_gemini_timeout_can_be_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "150")
+    assert get_settings().gemini_timeout_seconds == 150.0
+
+
+def test_default_gemini_timeout_is_120_seconds() -> None:
+    assert Settings(_env_file=None).gemini_timeout_seconds == 120.0
 
 
 def test_settings_accessor_returns_cached_instance() -> None:

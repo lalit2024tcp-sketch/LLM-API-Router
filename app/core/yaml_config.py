@@ -1,6 +1,6 @@
 from pathlib import Path
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 import yaml
@@ -16,16 +16,27 @@ NonEmptyString = Annotated[str, Field(min_length=1)]
 class ProviderConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    base_url: NonEmptyString
+    kind: Literal["gemini", "groq", "openai_compatible"]
     api_key_env: NonEmptyString
+    base_url: NonEmptyString | None = None
 
     @field_validator("base_url")
     @classmethod
-    def validate_base_url(cls, value: str) -> str:
+    def validate_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
         parsed = urlparse(value)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("base_url must be a valid HTTP or HTTPS URL")
         return value
+
+    @model_validator(mode="after")
+    def require_base_url_for_http_adapter(self) -> "ProviderConfig":
+        if self.kind == "openai_compatible" and self.base_url is None:
+            raise ValueError("base_url is required for openai_compatible providers")
+        if self.kind != "openai_compatible" and self.base_url is not None:
+            raise ValueError("base_url is only valid for openai_compatible providers")
+        return self
 
     @field_validator("api_key_env")
     @classmethod
@@ -54,6 +65,12 @@ class ModelRoute(BaseModel):
     primary: RouteTarget
     fallback: RouteTarget | None = None
 
+    @model_validator(mode="after")
+    def fallback_must_use_another_provider(self) -> "ModelRoute":
+        if self.fallback is not None and self.fallback.provider == self.primary.provider:
+            raise ValueError("fallback must use a different provider than primary")
+        return self
+
 
 class RoutingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -69,11 +86,8 @@ class AppConfig(BaseModel):
     def validate_provider_references(self) -> "AppConfig":
         configured = self.providers.providers
         for alias, route in self.routing.models.items():
-            targets = [route.primary]
-            if route.fallback is not None:
-                targets.append(route.fallback)
-            for target in targets:
-                if target.provider not in configured:
+            for target in (route.primary, route.fallback):
+                if target is not None and target.provider not in configured:
                     raise ValueError(
                         f"Model alias '{alias}' references undefined provider "
                         f"'{target.provider}'"

@@ -6,15 +6,20 @@ from app.api.completions import router as completions_router
 
 from app.core.config import get_settings
 from app.db.database import close_db, init_db
+from app.providers.factory import ProviderRegistry
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     get_settings()
+    providers = ProviderRegistry()
     try:
         await init_db()
+        await providers.open()
+        app.state.providers = providers
         yield
     finally:
+        await providers.close()
         await close_db()
 
 

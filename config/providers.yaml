@@ -1,13 +1,11 @@
 providers:
-  gemini:
-    base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
-    api_key_env: "GEMINI_API_KEY"
   groq:
-    base_url: "https://api.groq.com/openai/v1"
+    kind: groq
     api_key_env: "GROQ_API_KEY"
-  mistral:
-    base_url: "https://api.mistral.ai/openai/v1"
-    api_key_env: "MISTRAL_API_KEY"
-  huggingface:
-    base_url: "https://router.huggingface.co/v1"
-    api_key_env: "HF_TOKEN"
+  gemini:
+    kind: gemini
+    api_key_env: "GEMINI_API_KEY"
+  nvidia:
+    kind: openai_compatible
+    base_url: "https://integrate.api.nvidia.com/v1"
+    api_key_env: "NVIDIA_API_KEY"
