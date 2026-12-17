@@ -6,12 +6,15 @@ This document describes the request path, provider fallback, application lifecyc
 
 ```mermaid
 flowchart LR
-    Client[API client] -->|Bearer gateway key| API[FastAPI gateway]
+    Client[API client] --> API[FastAPI gateway]
     Demo[Streamlit demo] -->|HTTP requests| API
     API --> Auth[Gateway key authentication]
     Auth -->|hash and lookup| Keys[(SQLite: gateway_api_keys)]
-    API --> Models[GET /v1/models]
-    API --> Chat[POST /v1/chat/completions]
+    Auth -->|authorized| Models[GET /v1/models]
+    Auth -->|authorized| Chat[POST /v1/chat/completions]
+    Client -->|public; no gateway key| Health[GET /health]
+    Demo -->|public health check| Health
+    API --> Health
     Chat --> Alias[Alias resolution and permission check]
     Alias --> Quota[Per-key fixed-window rate limit]
     Quota --> Routing[Routing service]
@@ -26,11 +29,11 @@ flowchart LR
     Chat --> Usage[Sanitized usage logging]
     Quota --> Counters[(SQLite: api_key_rate_limits)]
     Usage --> Logs[(SQLite: request_usage_logs)]
-    Admin[Admin endpoints] --> AdminAuth[X-Admin-API-Key check]
+    Admin[Admin endpoints] -->|X-Admin-API-Key| AdminAuth[Separate admin authentication]
     AdminAuth --> AdminData[(SQLite key and usage data)]
 ```
 
-The Streamlit application is an HTTP client, not part of the API server process. Gateway credentials authenticate `/v1/models` and chat completions; the admin header authenticates usage and gateway-key management routes. The health endpoint is public.
+The Streamlit application is an HTTP client, not part of the API server process. Gateway API-key authentication protects both `GET /v1/models` and `POST /v1/chat/completions`. `GET /health` is public and does not require a gateway key. Admin endpoints use the separate `X-Admin-API-Key` mechanism.
 
 ## Chat completion request flow
 
@@ -69,7 +72,7 @@ sequenceDiagram
     H-->>C: Completion response and request/rate-limit headers
 ```
 
-Malformed request bodies are rejected during FastAPI/Pydantic validation. Authentication resolves a stored key hash and rejects missing, malformed, inactive, or revoked credentials. Once the handler runs, it resolves the alias and checks alias permission before consuming quota. Unknown or unauthorized aliases therefore do not call a provider or consume quota. Requests that reach the completion service are recorded with status and safe metadata; prompt text and generated response text are not stored in usage records.
+Malformed request bodies are rejected during FastAPI/Pydantic validation. Authentication resolves a stored key hash and rejects missing, malformed, inactive, or revoked credentials. Invalid authentication requests do not enter the completion handler and are excluded from request/usage logging. Once an authenticated request enters the handler, it resolves the alias and checks alias permission before consuming quota. Authenticated requests that fail at these stages are logged: unknown aliases, alias authorization denials, rate-limit responses, and relevant rate-limit service or provider-registry failures all pass through the handler's logging path. Provider successes and handled provider errors are also logged with their status, outcome, route/attempt metadata when available, and error category. Usage-log persistence is best effort; failures do not replace the API response. Neither prompts, model responses, API keys, nor API-key hashes are stored in the request/usage log records.
 
 ## Provider fallback flow
 
@@ -120,7 +123,7 @@ flowchart LR
     Gateway -->|safe outcome metadata| UsageTable
 ```
 
-`gateway_api_keys` stores a SHA-256 key hash, a display prefix, active/revoked state, permitted aliases, and an optional per-key limit. `api_key_rate_limits` holds each key's current one-minute window and request count. `request_usage_logs` holds request ID, key ID, requested alias, selected route, outcome/status, latency, token counts when supplied, fallback flags, and an error category. It does not hold gateway key material, prompts, or model response content. Usage persistence is best effort: a logging database failure is contained and does not replace the API response.
+`gateway_api_keys` stores a SHA-256 key hash, a display prefix, active/revoked state, permitted aliases, and an optional per-key limit. `api_key_rate_limits` holds each key's current one-minute window and request count. `request_usage_logs` holds request ID, gateway key record ID, requested alias, selected route, outcome/status, latency, token counts when supplied, fallback flags, and an error category. It can include authenticated requests that terminate before provider execution, such as unknown-alias, unauthorized-alias, and gateway rate-limit responses. Invalid authentication requests are not logged by the completion handler. The records contain no prompts, model responses, API keys, or API-key hashes. Usage persistence is best effort: a logging database failure is contained and does not replace the API response.
 
 ## Component responsibilities
 
