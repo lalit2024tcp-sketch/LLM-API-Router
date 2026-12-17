@@ -129,6 +129,110 @@ def test_completion_returns_openai_compatible_response(provider_registry) -> Non
     ]
 
 
+@pytest.mark.parametrize(
+    "alias, primary_provider, primary_model, fallback_provider, fallback_model",
+    [
+        ("fast", "groq", "openai/gpt-oss-120b", "nvidia", "minimaxai/minimax-m3.1-flash"),
+        ("balanced", "gemini", "gemini-3.8-flash", "nvidia", "qwen/qwen4-35b-a3b"),
+        ("reasoning", "nvidia", "qwen/qwen4-35b-a3b", "groq", "openai/gpt-oss-120b"),
+    ],
+)
+def test_each_alias_returns_its_primary_provider_response(
+    provider_registry, alias, primary_provider, primary_model, fallback_provider, fallback_model
+):
+    client, adapters, _credentials = provider_registry
+    primary = adapters[(primary_provider, primary_model)]
+    primary.result = CompletionResult("primary-id", primary_model, "primary answer", "stop", 2, 1, 3)
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": alias, "messages": [{"role": "user", "content": "Hi"}]},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["model"] == alias
+    assert body["provider"] == primary_provider
+    assert body["provider_model_id"] == primary_model
+    assert body["primary_provider"] == primary_provider
+    assert body["primary_model_id"] == primary_model
+    assert body["fallback_attempted"] is False
+    assert body["fallback_succeeded"] is False
+    assert body["choices"][0]["message"]["content"] == "primary answer"
+    assert len(primary.calls) == 1
+    assert adapters[(fallback_provider, fallback_model)].calls == []
+
+
+@pytest.mark.parametrize(
+    "alias, primary_provider, primary_model, fallback_provider, fallback_model",
+    [
+        ("fast", "groq", "openai/gpt-oss-120b", "nvidia", "minimaxai/minimax-m3.1-flash"),
+        ("balanced", "gemini", "gemini-3.8-flash", "nvidia", "qwen/qwen4-35b-a3b"),
+        ("reasoning", "nvidia", "qwen/qwen4-35b-a3b", "groq", "openai/gpt-oss-120b"),
+    ],
+)
+def test_each_alias_returns_its_configured_fallback_response(
+    provider_registry, alias, primary_provider, primary_model, fallback_provider, fallback_model
+):
+    client, adapters, _credentials = provider_registry
+    primary = adapters[(primary_provider, primary_model)]
+    fallback = adapters[(fallback_provider, fallback_model)]
+    primary.error = ProviderUnavailableError("private primary diagnostic", 503)
+    fallback.result = CompletionResult("fallback-id", fallback_model, "fallback answer", "stop", 2, 1, 3)
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": alias, "messages": [{"role": "user", "content": "Hi"}]},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["model"] == alias
+    assert body["provider"] == fallback_provider
+    assert body["provider_model_id"] == fallback_model
+    assert body["primary_provider"] == primary_provider
+    assert body["primary_model_id"] == primary_model
+    assert body["fallback_attempted"] is True
+    assert body["fallback_succeeded"] is True
+    assert body["choices"][0]["message"]["content"] == "fallback answer"
+    assert len(primary.calls) == len(fallback.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "alias, primary_provider, primary_model, fallback_provider, fallback_model",
+    [
+        ("fast", "groq", "openai/gpt-oss-120b", "nvidia", "minimaxai/minimax-m3.1-flash"),
+        ("balanced", "gemini", "gemini-3.8-flash", "nvidia", "qwen/qwen4-35b-a3b"),
+        ("reasoning", "nvidia", "qwen/qwen4-35b-a3b", "groq", "openai/gpt-oss-120b"),
+    ],
+)
+def test_each_alias_sanitizes_failure_after_one_fallback_attempt(
+    provider_registry, alias, primary_provider, primary_model, fallback_provider, fallback_model
+):
+    client, adapters, _credentials = provider_registry
+    primary = adapters[(primary_provider, primary_model)]
+    fallback = adapters[(fallback_provider, fallback_model)]
+    primary.error = RateLimitError("private primary diagnostic")
+    fallback.error = ProviderUnavailableError("private fallback diagnostic", 503)
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": alias, "messages": [{"role": "user", "content": "private prompt"}]},
+    )
+
+    assert response.status_code == 502
+    assert "private" not in response.text
+    assert "private prompt" not in response.text
+    assert response.json()["error"]["metadata"] == {
+        "fallback_attempted": True,
+        "fallback_succeeded": False,
+        "primary_provider": primary_provider,
+        "primary_model_id": primary_model,
+        "failure_category": "provider_unavailable",
+    }
+    assert len(primary.calls) == len(fallback.calls) == 1
+
+
 def test_unknown_alias_returns_structured_400(provider_registry) -> None:
     client, _, _credentials = provider_registry
     response = client.post(

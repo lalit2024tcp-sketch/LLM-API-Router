@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from pydantic import ValidationError
 
@@ -150,6 +152,43 @@ async def test_fallback_failure_is_returned_without_a_third_attempt(monkeypatch)
     with pytest.raises(RateLimitError):
         await completions.execute_completion(request("balanced"), FakeRegistry({("gemini", "gemini-3.8-flash"): primary, ("nvidia", "qwen/qwen4-35b-a3b"): fallback}))
     assert len(primary.calls) + len(fallback.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_overall_deadline_covers_primary_and_fallback(monkeypatch):
+    monkeypatch.setattr(completions, "resolve_route", lambda _: ModelRoute(
+        primary=RouteTarget(provider="gemini", model="gemini-3.8-flash"),
+        fallback=RouteTarget(provider="nvidia", model="qwen/qwen4-35b-a3b"),
+    ))
+    monkeypatch.setattr(completions, "get_settings", lambda: type("Settings", (), {"completion_deadline_seconds": 0.02})())
+
+    primary = FakeAdapter(error=ProviderUnavailableError("temporarily unavailable", 503))
+
+    class HangingFallback(FakeAdapter):
+        async def complete(self, messages, *, temperature=None, max_tokens=None):
+            self.calls.append((messages, temperature, max_tokens))
+            await asyncio.Event().wait()
+
+    fallback = HangingFallback()
+    original_timeout = asyncio.timeout
+    deadline_scopes = []
+
+    def recording_timeout(seconds):
+        deadline_scopes.append(seconds)
+        return original_timeout(seconds)
+
+    monkeypatch.setattr(asyncio, "timeout", recording_timeout)
+    with pytest.raises(ProviderTimeoutError, match="Completion request deadline exceeded"):
+        await completions.execute_completion(
+            request("balanced"),
+            FakeRegistry({
+                ("gemini", "gemini-3.8-flash"): primary,
+                ("nvidia", "qwen/qwen4-35b-a3b"): fallback,
+            }),
+        )
+
+    assert deadline_scopes == [0.02]
+    assert len(primary.calls) == len(fallback.calls) == 1
 
 
 @pytest.mark.asyncio
